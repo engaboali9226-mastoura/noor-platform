@@ -156,6 +156,20 @@ function canonicalUnavailable():
   return new AuthenticationUnavailableError();
 }
 
+function logAuthenticationDiagnostic(
+  stage: "jwks-verification-failed" | "linkage-resolution-failed",
+  errorType: "jose-verification-error" | "unexpected-verification-error" | "linkage-provider-error",
+): void {
+  try {
+    console.info(
+      "[NOOR_AUTH_DIAGNOSTIC]",
+      JSON.stringify({ stage, errorType }),
+    );
+  } catch {
+    // Diagnostics must never alter authentication behavior.
+  }
+}
+
 function createVerifiedAuthenticationFromLinkage(
   linkage:
     AuthenticationAccountLinkage,
@@ -394,6 +408,12 @@ implements AuthenticationVerifier<string> {
       payload =
         result.payload;
     } catch (error: unknown) {
+      logAuthenticationDiagnostic(
+        "jwks-verification-failed",
+        error instanceof errors.JOSEError
+          ? "jose-verification-error"
+          : "unexpected-verification-error",
+      );
       throw mapVerificationFailure(
         error,
       );
@@ -438,6 +458,10 @@ implements AuthenticationVerifier<string> {
           identity,
         );
     } catch {
+      logAuthenticationDiagnostic(
+        "linkage-resolution-failed",
+        "linkage-provider-error",
+      );
       throw canonicalUnavailable();
     }
 
