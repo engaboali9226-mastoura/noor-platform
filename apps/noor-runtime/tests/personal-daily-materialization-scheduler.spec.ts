@@ -39,6 +39,7 @@ test(
   "daily scheduler does not open a transaction while any current Personal Day still contains now",
   async () => {
     let transactionRuns = 0;
+    let operationOpens = 0;
 
     const scheduler =
       new PersonalDailyMaterializationScheduler({
@@ -53,10 +54,11 @@ test(
           },
         },
         foundation: {
-          async listKnownUserIds() {
-            return ["user-1"];
+          async listKnownUsersWithPersonalDays() {
+            return [{ userId: "user-1", personalDays: [personalDay()] }];
           },
           async openOperation() {
+            operationOpens += 1;
             return {
               locations: {
                 async getEffective() {
@@ -93,6 +95,7 @@ test(
     await scheduler.tick();
 
     assert.equal(transactionRuns, 0);
+    assert.equal(operationOpens, 0);
   },
 );
 
@@ -100,6 +103,7 @@ test(
   "daily scheduler catches up after the Personal Day boundary passes",
   async () => {
     let locationReads = 0;
+    let operationOpens = 0;
 
     const scheduler =
       new PersonalDailyMaterializationScheduler({
@@ -114,10 +118,11 @@ test(
           },
         },
         foundation: {
-          async listKnownUserIds() {
-            return ["user-1"];
+          async listKnownUsersWithPersonalDays() {
+            return [{ userId: "user-1", personalDays: [personalDay()] }];
           },
           async openOperation() {
+            operationOpens += 1;
             return {
               locations: {
                 async getEffective() {
@@ -154,5 +159,6 @@ test(
     await scheduler.tick();
 
     assert.equal(locationReads, 1);
+    assert.equal(operationOpens, 1);
   },
 );
