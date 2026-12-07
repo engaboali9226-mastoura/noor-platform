@@ -100,6 +100,70 @@ test(
 );
 
 test(
+  "daily scheduler rechecks the full snapshot when the narrow projection is stale",
+  async () => {
+    let operationOpens = 0;
+    let locationReads = 0;
+
+    const scheduler =
+      new PersonalDailyMaterializationScheduler({
+        clock: {
+          now() {
+            return "2026-10-24T12:00:00.000Z";
+          },
+        },
+        idGenerator: {
+          next(prefix: string) {
+            return `${prefix}-1`;
+          },
+        },
+        foundation: {
+          async listKnownUsersWithPersonalDays() {
+            return [{ userId: "user-1", personalDays: [] }];
+          },
+          async openOperation() {
+            operationOpens += 1;
+            return {
+              locations: {
+                async getEffective() {
+                  locationReads += 1;
+                  throw new Error("must not calculate a duplicate day");
+                },
+              },
+              prayerPolicies: {
+                async getEffective() {
+                  throw new Error("must not be called");
+                },
+              },
+              snapshot: {
+                listDefinitions() {
+                  return [];
+                },
+                listPersonalDays() {
+                  return [personalDay()];
+                },
+                listDailyExecutionForUser() {
+                  return [];
+                },
+              },
+              transaction: {
+                async runInTransaction() {
+                  throw new Error("must not run");
+                },
+              },
+            } as never;
+          },
+        },
+      });
+
+    await scheduler.tick();
+
+    assert.equal(operationOpens, 1);
+    assert.equal(locationReads, 0);
+  },
+);
+
+test(
   "daily scheduler catches up after the Personal Day boundary passes",
   async () => {
     let locationReads = 0;
