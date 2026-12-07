@@ -1207,7 +1207,7 @@ implements
           || typeof endAt !== "string"
           || !Number.isFinite(Date.parse(endAt))
           || typeof localDate !== "string"
-          || !/^\\d{4}-\\d{2}-\\d{2}$/.test(localDate)
+          || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(localDate)
           || typeof timeZone !== "string"
           || timeZone.trim().length === 0
         ) {
