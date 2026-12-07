@@ -7,6 +7,7 @@ import {
 
 import {
   createRemoteJWKSet,
+  customFetch,
   decodeProtectedHeader,
   errors,
   jwtVerify,
@@ -340,6 +341,35 @@ implements AuthenticationVerifier<string> {
             JWKS_COOLDOWN_MS,
           cacheMaxAge:
             JWKS_CACHE_MAX_AGE_MS,
+          [customFetch]: async (input, init) => {
+            const response = await fetch(input, init);
+            let jwksBodyValid: boolean | null = null;
+            if (response.status === 200) {
+              try {
+                const body: unknown = await response.clone().json();
+                jwksBodyValid =
+                  typeof body === "object"
+                  && body !== null
+                  && "keys" in body
+                  && Array.isArray((body as { readonly keys?: unknown }).keys);
+              } catch {
+                jwksBodyValid = false;
+              }
+            }
+            try {
+              console.info(
+                "[NOOR_AUTH_DIAGNOSTIC]",
+                JSON.stringify({
+                  stage: "jwks-http-response",
+                  statusCode: response.status,
+                  jwksBodyValid,
+                }),
+              );
+            } catch {
+              // Diagnostics must never alter authentication behavior.
+            }
+            return response;
+          },
         },
       );
 
