@@ -159,11 +159,17 @@ function canonicalUnavailable():
 function logAuthenticationDiagnostic(
   stage: "jwks-verification-failed" | "linkage-resolution-failed",
   errorType: "jose-verification-error" | "unexpected-verification-error" | "linkage-provider-error",
+  joseCode?: string,
 ): void {
   try {
+    const safeJoseCode =
+      typeof joseCode === "string"
+      && /^ERR_(?:JWS|JWT|JWK|JWKS|JOSE)_[A-Z0-9_]{1,48}$/u.test(joseCode)
+        ? joseCode
+        : undefined;
     console.info(
       "[NOOR_AUTH_DIAGNOSTIC]",
-      JSON.stringify({ stage, errorType }),
+      JSON.stringify({ stage, errorType, ...(safeJoseCode ? { joseCode: safeJoseCode } : {}) }),
     );
   } catch {
     // Diagnostics must never alter authentication behavior.
@@ -413,6 +419,7 @@ implements AuthenticationVerifier<string> {
         error instanceof errors.JOSEError
           ? "jose-verification-error"
           : "unexpected-verification-error",
+        error instanceof errors.JOSEError ? error.code : undefined,
       );
       throw mapVerificationFailure(
         error,
