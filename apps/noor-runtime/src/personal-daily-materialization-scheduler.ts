@@ -19,7 +19,37 @@ import type {R386AtomicSaveCandidate} from "./personal-control-operation.js";
 
 interface ScheduledFoundation
 extends PersonalFoundationOperationScopeProvider {
-  listKnownUserIds(): Promise<readonly string[]>;
+  listKnownUsersWithPersonalDays(): Promise<readonly {
+    readonly userId: string;
+    readonly personalDays: readonly {
+      readonly boundary: {
+        readonly startAt: string;
+        readonly endAt: string;
+        readonly localDate: string;
+        readonly timeZone: string;
+      };
+    }[];
+  }[]>;
+}
+
+function hasCurrentPersonalDay(
+  personalDays: readonly {
+    readonly boundary: {
+      readonly startAt: string;
+      readonly endAt: string;
+      readonly localDate: string;
+      readonly timeZone: string;
+    };
+  }[],
+  now: string,
+): boolean {
+  const timeZone = new IntlTimeZoneAdapter();
+  return personalDays.some(day =>
+    day.boundary.startAt <= now
+    && now < day.boundary.endAt
+    && timeZone.localDateForInstant(now, day.boundary.timeZone)
+      === day.boundary.localDate,
+  );
 }
 
 export type R386SchedulerSaveCandidate=Pick<R386AtomicSaveCandidate,"run"> & {useForOwner?(ownerId:string):Promise<boolean>};
@@ -122,36 +152,41 @@ export class PersonalDailyMaterializationScheduler {
 
   private async tickInternal(): Promise<void> {
     const now = this.clock.now();
-    let userIds: readonly string[];
+    let users: Awaited<
+      ReturnType<ScheduledFoundation["listKnownUsersWithPersonalDays"]>
+    >;
 
     try {
-      userIds = await this.dependencies.foundation.listKnownUserIds();
+      users = await this.dependencies.foundation.listKnownUsersWithPersonalDays();
     } catch {
       return;
     }
 
-    for (const userId of userIds) {
+    for (const user of users) {
       if (this.stopped) {
         return;
       }
 
+      const { userId, personalDays } = user;
+
       try {
+        // Most ticks stop here: no full Foundation state is downloaded.
+        if (hasCurrentPersonalDay(personalDays, now)) {
+          continue;
+        }
+
+        // Only a user who appears to need catch-up incurs the full read.
         const operation =
           await this.dependencies.foundation.openOperation(userId);
 
-        const hasCurrentDay =
-          operation.snapshot
-            .listPersonalDays(userId)
-            .some(
-              day =>
-                day.boundary.startAt <= now
-                && now < day.boundary.endAt
-                && new IntlTimeZoneAdapter().localDateForInstant(
-                  now, day.boundary.timeZone,
-                ) === day.boundary.localDate,
-            );
-
-        if (hasCurrentDay) {
+        // Re-check the authoritative snapshot to avoid a duplicate day if
+        // another writer created it after the narrow projection was read.
+        if (
+          hasCurrentPersonalDay(
+            operation.snapshot.listPersonalDays(userId),
+            now,
+          )
+        ) {
           continue;
         }
 
