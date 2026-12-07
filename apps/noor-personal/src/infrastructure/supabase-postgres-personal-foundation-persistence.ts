@@ -1141,6 +1141,99 @@ implements
     ].sort();
   }
 
+  /**
+   * Scheduler-only projection. It deliberately reads only the small
+   * personalDays JSONB member, never the full Foundation state.
+   */
+  public async listKnownUsersWithPersonalDays():
+  Promise<readonly {
+    readonly userId: string;
+    readonly personalDays: readonly {
+      readonly boundary: {
+        readonly startAt: string;
+        readonly endAt: string;
+        readonly localDate: string;
+        readonly timeZone: string;
+      };
+    }[];
+  }[]> {
+    this.assertReady();
+
+    const response = await this.client
+      .from("noor_personal_foundations")
+      .select("user_id,personal_days:state->personalDays" as never);
+
+    if (response.error) {
+      throw new ProductionAdapterError(
+        "PersistenceUnavailable",
+        "Unable to read the Scheduler Personal Day projection.",
+        { cause: response.error },
+      );
+    }
+
+    const rows: unknown = response.data ?? [];
+    if (!Array.isArray(rows)) {
+      throw new ProductionAdapterError(
+        "PersistenceCorruptRecord",
+        "Scheduler Personal Day projection is not an array.",
+      );
+    }
+
+    const users = rows.map((row: unknown) => {
+      if (
+        !isRecord(row)
+        || typeof row.user_id !== "string"
+        || row.user_id.trim().length === 0
+        || !Array.isArray(row.personal_days)
+      ) {
+        throw new ProductionAdapterError(
+          "PersistenceCorruptRecord",
+          "Scheduler Personal Day projection has an invalid user row.",
+        );
+      }
+
+      const personalDays = row.personal_days.map((day: unknown) => {
+        if (!isRecord(day) || !isRecord(day.boundary)) {
+          throw new ProductionAdapterError(
+            "PersistenceCorruptRecord",
+            "Scheduler Personal Day projection contains an invalid day.",
+          );
+        }
+
+        const { startAt, endAt, localDate, timeZone } = day.boundary;
+        if (
+          typeof startAt !== "string"
+          || !Number.isFinite(Date.parse(startAt))
+          || typeof endAt !== "string"
+          || !Number.isFinite(Date.parse(endAt))
+          || typeof localDate !== "string"
+          || !/^\\d{4}-\\d{2}-\\d{2}$/.test(localDate)
+          || typeof timeZone !== "string"
+          || timeZone.trim().length === 0
+        ) {
+          throw new ProductionAdapterError(
+            "PersistenceCorruptRecord",
+            "Scheduler Personal Day projection contains invalid boundary data.",
+          );
+        }
+
+        return { boundary: { startAt, endAt, localDate, timeZone } };
+      });
+
+      return { userId: row.user_id, personalDays };
+    });
+
+    const userIds = users.map(user => user.userId);
+    if (new Set(userIds).size !== userIds.length) {
+      throw new ProductionAdapterError(
+        "PersistenceCorruptRecord",
+        "Scheduler Personal Day projection contains duplicate users.",
+      );
+    }
+
+    return users.sort((left, right) => left.userId.localeCompare(right.userId));
+  }
+
   public async close():
   Promise<void> {
     this.commandCache.clear();
