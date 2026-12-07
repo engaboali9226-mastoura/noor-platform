@@ -57,6 +57,18 @@ export interface SessionEstablishmentHttpHandlerDependencies {
     boolean;
 }
 
+function logSessionEstablishmentDiagnostic(
+  stage: string,
+  statusCode: number,
+  errorType?: string,
+): void {
+  // Deliberately excludes request bodies, proofs, cookies, origins and credentials.
+  console.info(
+    "[NOOR_SESSION_DIAGNOSTIC]",
+    JSON.stringify({ stage, statusCode, ...(errorType ? { errorType } : {}) }),
+  );
+}
+
 function writeEmpty(
   response:
     ServerResponse,
@@ -358,6 +370,7 @@ export function createSessionEstablishmentHttpHandler(
         request.method !==
         "POST"
       ) {
+        logSessionEstablishmentDiagnostic("method-rejected", 405);
         writeEmpty(
           response,
           405,
@@ -376,6 +389,7 @@ export function createSessionEstablishmentHttpHandler(
           dependencies.publicOrigin,
         )
       ) {
+        logSessionEstablishmentDiagnostic("origin-rejected", 403);
         writeEmpty(
           response,
           403,
@@ -391,6 +405,7 @@ export function createSessionEstablishmentHttpHandler(
           ],
         )
       ) {
+        logSessionEstablishmentDiagnostic("content-type-rejected", 415);
         writeEmpty(
           response,
           415,
@@ -408,6 +423,7 @@ export function createSessionEstablishmentHttpHandler(
         bodyResult.kind ===
         "too-large"
       ) {
+        logSessionEstablishmentDiagnostic("body-too-large", 413);
         writeEmpty(
           response,
           413,
@@ -425,6 +441,7 @@ export function createSessionEstablishmentHttpHandler(
             bodyResult.body,
           );
       } catch {
+        logSessionEstablishmentDiagnostic("invalid-json-or-request", 400);
         writeEmpty(
           response,
           400,
@@ -465,6 +482,7 @@ export function createSessionEstablishmentHttpHandler(
             },
           );
 
+        logSessionEstablishmentDiagnostic("session-created", 204);
         writeEmpty(
           response,
           204,
@@ -480,6 +498,7 @@ export function createSessionEstablishmentHttpHandler(
           || error instanceof
             InvalidAuthenticationRequestError
         ) {
+          logSessionEstablishmentDiagnostic("authentication-rejected", 401, error.constructor.name);
           writeEmpty(
             response,
             401,
@@ -496,6 +515,7 @@ export function createSessionEstablishmentHttpHandler(
           || error instanceof
             InvalidSessionRequestError
         ) {
+          logSessionEstablishmentDiagnostic("session-service-unavailable", 503, error.constructor.name);
           writeEmpty(
             response,
             503,
@@ -504,6 +524,7 @@ export function createSessionEstablishmentHttpHandler(
           return;
         }
 
+        logSessionEstablishmentDiagnostic("unexpected-handler-error", 500, error instanceof Error ? error.constructor.name : "NonErrorThrow");
         writeEmpty(
           response,
           500,
