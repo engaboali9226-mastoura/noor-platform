@@ -1,5 +1,6 @@
 # Diagnostic isolated regression coverage for durable R410 behavior.
 # Includes the atomic N3 cleanup assertions used to localize ambiguous-save test failures.
+# The N3 atomic fixture also serves valid today/workspace capability responses.
 name: R410 durable save browser tests
 on:
   pull_request:
