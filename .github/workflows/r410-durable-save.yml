@@ -32,14 +32,7 @@ jobs:
         run: node --import tsx --test --test-concurrency=1 --test-name-pattern='N7 mounted recovery waits for pending save' tests/noor-personal-application-view.spec.ts
       - name: Test R410 N3 latest cancel survives failed predecessor (atomic)
         working-directory: apps/web
-        run: node --import tsx --test --test-concurrency=1 --test-name-pattern='^N3 latest cancel survives failed predecessor \\(atomic\\) tests/noor-personal-application-view.spec.ts
-      - name: Test R410 N3 new choice after lone uncertain atomic completion retains original receipt
-        working-directory: apps/web
-        run: node --import tsx --test --test-concurrency=1 --test-name-pattern='N3 new choice after lone uncertain atomic completion retains original receipt' tests/noor-personal-application-view.spec.ts
-      - name: Test R410 N3 uncertain prayer receipt cannot be replaced by another choice
-        working-directory: apps/web
-        run: node --import tsx --test --test-concurrency=1 --test-name-pattern='N3 uncertain prayer receipt cannot be replaced by another choice' tests/noor-personal-application-view.spec.ts
- tests/noor-personal-application-view.spec.ts
+        run: node --import tsx --test --test-concurrency=1 --test-name-pattern='^N3 latest cancel survives failed predecessor \(atomic\)$' tests/noor-personal-application-view.spec.ts
       - name: Test R410 N3 new choice after lone uncertain atomic completion retains original receipt
         working-directory: apps/web
         run: node --import tsx --test --test-concurrency=1 --test-name-pattern='N3 new choice after lone uncertain atomic completion retains original receipt' tests/noor-personal-application-view.spec.ts
