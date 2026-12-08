@@ -1037,6 +1037,7 @@ for(const atomic of [false,true])test(`N3 latest cancel survives failed predeces
     assert.deepEqual(requests[1]!.command,requests[0]!.command);
     assert.equal(checkbox().checked,false,'old receipt must not flash checked');
     await act(async()=>requests[1]!.resolve(reply(true)));
+    await act(async()=>waitForCondition(()=>requests.length===3,"newer absolute choice should dispatch after its own durable write"));
     assert.equal(requests.length,3);assert.notEqual(requests[2]!.id,requests[0]!.id);
   }
   assert.equal(requests.at(-1)!.command.completed,false);
@@ -1218,6 +1219,7 @@ test("N3 uncertain prayer receipt cannot be replaced by another choice",async()=
   assert.equal(requests.length,1);assert.ok(t.container.querySelector('.np-failed-save'));
   await act(async()=>document.querySelector<HTMLButtonElement>('[aria-label="إغلاق تسجيل الصلاة"]')!.click());
   await click('إعادة المحاولة','.np-failed-save button');
+  await act(async()=>waitForCondition(()=>requests.length===2,"prayer retry should dispatch after local persistence"));
   assert.equal(requests.length,2);assert.equal(requests[1]!.id,requests[0]!.id);assert.deepEqual(requests[1]!.command,requests[0]!.command);
   const confirmed={...input.workspace,prayerHistoryR331:[{date:requests[0]!.command.localDate,records:[{key:'fajr',mode:'group',timing:'late',lateGroupExcuse:'excused',recordedAt:new Date().toISOString()}]}]};
   await act(async()=>requests[1]!.resolve(new Response(JSON.stringify({workspace:confirmed,executions:[...initialResult.today.tasks,...initialResult.today.habits.map(e=>({...e,status:'Completed'}))],personalDayId:'day',materializationRequired:false}),{status:200,headers})));
