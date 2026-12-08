@@ -31,12 +31,6 @@ jobs:
       - name: Test R410 N7 mounted recovery waits for pending save
         working-directory: apps/web
         run: node --import tsx --test --test-concurrency=1 --test-name-pattern='N7 mounted recovery waits for pending save' tests/noor-personal-application-view.spec.ts
-      - name: Test isolated R410 N3 cancel after failed predecessor
+      - name: Test R410 uncertain write remains encrypted and is not replayed
         working-directory: apps/web
-        run: node --import tsx --test --test-concurrency=1 --test-name-pattern='R410 isolated N3 latest cancel survives failed predecessor' tests/noor-r410-n3-isolated.spec.ts
-      - name: Test isolated R410 N3 new choice after uncertain completion
-        working-directory: apps/web
-        run: node --import tsx --test --test-concurrency=1 --test-name-pattern='N3 new choice after lone uncertain atomic completion' tests/noor-r410-n3-isolated.spec.ts
-      - name: Test isolated R410 N3 uncertain prayer receipt
-        working-directory: apps/web
-        run: node --import tsx --test --test-concurrency=1 --test-name-pattern='N3 uncertain prayer receipt cannot be replaced by another choice' tests/noor-r410-n3-isolated.spec.ts
+        run: node --import tsx --test --test-concurrency=1 tests/noor-r410-n3-isolated.spec.ts
