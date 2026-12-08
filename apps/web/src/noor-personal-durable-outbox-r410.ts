@@ -114,23 +114,28 @@ function openDatabase(factory: IDBFactory): Promise<IDBDatabase> {
 
 async function getOwnerKey(db: IDBDatabase, ownerId: string): Promise<CryptoKey> {
   const readTx = db.transaction(KEY_STORE, "readonly");
-  const existing = await request(readTx.objectStore(KEY_STORE).get(ownerId)) as OwnerKeyRecord | undefined;
-  await transactionDone(readTx);
+  const [existing] = await Promise.all([
+    request(readTx.objectStore(KEY_STORE).get(ownerId)) as Promise<OwnerKeyRecord | undefined>,
+    transactionDone(readTx),
+  ]);
   if (existing?.key) return existing.key;
 
   const generated = await crypto.subtle.generateKey(
     { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"],
   );
   const writeTx = db.transaction(KEY_STORE, "readwrite");
+  const writeDone = transactionDone(writeTx);
   const store = writeTx.objectStore(KEY_STORE);
   const raced = await request(store.get(ownerId)) as OwnerKeyRecord | undefined;
   if (!raced) store.add({ ownerId, key: generated } satisfies OwnerKeyRecord);
-  await transactionDone(writeTx);
+  await writeDone;
   if (raced?.key) return raced.key;
 
   const verifyTx = db.transaction(KEY_STORE, "readonly");
-  const saved = await request(verifyTx.objectStore(KEY_STORE).get(ownerId)) as OwnerKeyRecord | undefined;
-  await transactionDone(verifyTx);
+  const [saved] = await Promise.all([
+    request(verifyTx.objectStore(KEY_STORE).get(ownerId)) as Promise<OwnerKeyRecord | undefined>,
+    transactionDone(verifyTx),
+  ]);
   if (!saved?.key) throw new Error("OUTBOX_KEY_UNAVAILABLE");
   return saved.key;
 }
@@ -154,11 +159,12 @@ export async function putNoorDurableOutboxEntry(
       plaintext,
     );
     const tx = db.transaction(ENTRY_STORE, "readwrite");
+    const done = transactionDone(tx);
     tx.objectStore(ENTRY_STORE).put({
       ownerId: entry.ownerId, entryId: entry.entryId,
       iv: iv.buffer, ciphertext, version: 1,
     } satisfies EncryptedRecord);
-    await transactionDone(tx);
+    await done;
   } finally { db.close(); }
 }
 
@@ -170,8 +176,10 @@ export async function listNoorDurableOutboxEntries(
   const db = await openDatabase(factory);
   try {
     const tx = db.transaction(ENTRY_STORE, "readonly");
-    const records = await request(tx.objectStore(ENTRY_STORE).index("by-owner").getAll(ownerId)) as EncryptedRecord[];
-    await transactionDone(tx);
+    const [records] = await Promise.all([
+      request(tx.objectStore(ENTRY_STORE).index("by-owner").getAll(ownerId)) as Promise<EncryptedRecord[]>,
+      transactionDone(tx),
+    ]);
     if (records.length === 0) return [];
     const key = await getOwnerKey(db, ownerId);
     const entries: NoorDurableOutboxEntry[] = [];
@@ -206,7 +214,8 @@ export async function deleteNoorDurableOutboxEntry(
   const db = await openDatabase(factory);
   try {
     const tx = db.transaction(ENTRY_STORE, "readwrite");
+    const done = transactionDone(tx);
     tx.objectStore(ENTRY_STORE).delete([ownerId, entryId]);
-    await transactionDone(tx);
+    await done;
   } finally { db.close(); }
 }
