@@ -22,6 +22,15 @@ Promise<void> {
     >
     | undefined;
 
+  let r386Composition:
+    {
+      close(): Promise<void>;
+      options: NonNullable<
+        Parameters<typeof createPrivilegedPlatformRuntimeHost>[1]
+      >;
+    }
+    | undefined;
+
   let shutdownRequest:
     Promise<void> | undefined;
 
@@ -47,16 +56,23 @@ Promise<void> {
       removeSignalHandlers();
 
       const request =
-        runtime
-          ? runtime
-              .shutdown()
-              .catch(
-                () => {
-                  process.exitCode =
-                    1;
-                },
-              )
-          : Promise.resolve();
+        (async () => {
+          if (runtime) {
+            try {
+              await runtime.shutdown();
+            } catch {
+              process.exitCode = 1;
+            }
+          }
+
+          if (r386Composition) {
+            try {
+              await r386Composition.close();
+            } catch {
+              process.exitCode = 1;
+            }
+          }
+        })();
 
       shutdownRequest =
         request;
@@ -81,9 +97,17 @@ Promise<void> {
     const privilegedConfiguration =
       readNoorProductionRuntimeConfigurationFromEnvironment();
 
+    // @ts-ignore -- this server-only MJS composition is shipped in the repository.
+    const { createR386HostedComposition } =
+      await import("../../../tools/data-foundation/r386/r386-hosted-composition.mjs");
+
+    r386Composition =
+      await createR386HostedComposition(process.env);
+
     const host =
       createPrivilegedPlatformRuntimeHost(
         privilegedConfiguration,
+        r386Composition?.options,
       );
 
     runtime =
