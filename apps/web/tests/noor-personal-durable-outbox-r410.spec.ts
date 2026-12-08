@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
+import { webcrypto } from "node:crypto";
+import { IDBFactory } from "fake-indexeddb";
 import {
+  deleteNoorDurableOutboxEntry,
   isNoorDurableOutboxCommand,
+  listNoorDurableOutboxEntries,
+  putNoorDurableOutboxEntry,
   validateNoorDurableOutboxEntry,
 } from "../src/noor-personal-durable-outbox-r410.js";
 
@@ -82,4 +87,24 @@ test("R410 startup recovery lists entries for the authenticated owner without au
   assert.match(source, /r410-durable-recovery-review/u);
   const recoveryEffect = source.slice(source.indexOf("listNoorDurableOutboxEntries(owner)"), source.indexOf("const signOut=", source.indexOf("listNoorDurableOutboxEntries(owner)")));
   assert.doesNotMatch(recoveryEffect, /sendR386CommandIntent|runCommand\(/u);
+});
+
+
+test("durable outbox commits, decrypts, and deletes an owner-scoped entry without transaction races", async () => {
+  const previousCrypto = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+  Object.defineProperty(globalThis, "crypto", { configurable: true, value: webcrypto });
+  const factory = new IDBFactory();
+  try {
+    const command = { type: "set-execution-completed", executionId: "execution-1", completed: true } as const;
+    const intent = { requestId, body: JSON.stringify(command), requiresAtomic: true } as const;
+    const entry = validateNoorDurableOutboxEntry(ownerId, intent, command, "entry-idb-1", "2026-12-08T00:00:00.000Z");
+    await putNoorDurableOutboxEntry(entry, factory);
+    assert.deepEqual(await listNoorDurableOutboxEntries(ownerId, factory), [entry]);
+    assert.deepEqual(await listNoorDurableOutboxEntries("another-owner", factory), []);
+    await deleteNoorDurableOutboxEntry(ownerId, entry.entryId, factory);
+    assert.deepEqual(await listNoorDurableOutboxEntries(ownerId, factory), []);
+  } finally {
+    if (previousCrypto) Object.defineProperty(globalThis, "crypto", previousCrypto);
+    else Reflect.deleteProperty(globalThis, "crypto");
+  }
 });
