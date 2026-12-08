@@ -1,5 +1,4 @@
 import {fetchNoorPersonalToday} from "../src/noor-personal-today-client.js";
-import {listNoorDurableOutboxEntries} from "../src/noor-personal-durable-outbox-r410.js";
 import {NoorContextHelp} from "../src/noor-context-help-r382.js";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -1040,22 +1039,12 @@ for(const atomic of [false,true])test(`N3 latest cancel survives failed predeces
     assert.deepEqual(requests[1]!.command,requests[0]!.command);
     assert.equal(checkbox().checked,false,'old receipt must not flash checked');
     await act(async()=>requests[1]!.resolve(reply(true)));
-    console.log("N3 atomic stage 8: retry response");
     await act(async()=>waitForCondition(()=>requests.length===3,"newer absolute choice should dispatch after its own durable write"));
-    console.log("N3 atomic stage 9: newer choice dispatched");
     assert.equal(requests.length,3);assert.notEqual(requests[2]!.id,requests[0]!.id);
   }
   assert.equal(requests.at(-1)!.command.completed,false);
   await act(async()=>requests.at(-1)!.resolve(reply(false)));
-  await act(async()=>{
-    try{await waitForCondition(()=>t.container.querySelector('[data-testid="r410-durable-recovery-review"]')===null,"acknowledged durable intent should be removed from the recovery review");}
-    catch{
-      const remaining=await listNoorDurableOutboxEntries(today.today.personalDay.userId);
-      console.log("N3 atomic remaining save alerts:",[...t.container.querySelectorAll('.np-failed-save')].map(node=>node.textContent));
-      console.log("N3 atomic remaining outbox entries:",remaining.map(entry=>({entryId:entry.entryId,command:JSON.parse(entry.body)})));
-      throw new Error("Acknowledged atomic save left a recovery/failure notice visible");
-    }
-  });
+  await act(async()=>waitForCondition(()=>t.container.querySelector('[data-testid="r410-durable-recovery-review"]')===null,"acknowledged durable intent should be removed from the recovery review"));
   assert.equal(checkbox().checked,false);
   const recoveryReview=t.container.querySelector('[data-testid="r410-durable-recovery-review"]');
   assert.equal(recoveryReview===null,true,"acknowledged durable intent should be removed from the recovery review");
