@@ -7,7 +7,7 @@
     "dev": "node ../../tools/hosting/generate-noor-brand-r369.mjs && vite",
     "build": "node ../../tools/hosting/generate-transparent-noor-icons-r224.mjs && node ../../tools/hosting/generate-noor-brand-r369.mjs && vite build",
     "preview": "vite preview",
-    "test": "node ../../tools/hosting/generate-noor-brand-r369.mjs && node --import tsx --test tests/*.spec.ts"
+    "test": "node ../../tools/hosting/generate-noor-brand-r369.mjs && node --import tsx --test --test-concurrency=2 tests/*.spec.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.112.3",
