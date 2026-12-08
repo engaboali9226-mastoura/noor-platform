@@ -4140,7 +4140,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
   const [durableEntries,setDurableEntries]=useState<readonly NoorDurableOutboxEntry[]>([]);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
   useEffect(()=>{
-    const pending=()=>!!(commandInFlight.current||fastQueue.current.length||orderQueue.current.length||failedChanges.length||directReceiptRef.current);
+    const pending=()=>!!(commandInFlight.current||durableWriteInFlight.current||fastQueue.current.length||orderQueue.current.length||failedChanges.length||directReceiptRef.current);
     const warn=(e:BeforeUnloadEvent)=>{if(pending()){e.preventDefault();e.returnValue='';}};
     const warnRoute=(e:Event)=>{if(pending())e.preventDefault();};
     window.addEventListener('beforeunload',warn);
@@ -4176,7 +4176,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
   },[result]);
   const signOut=async()=>{
     if(logoutPending)return;
-    if(busy||commandInFlight.current||fastChanges.length||orderChanges.length||failedChanges.length||directReceiptRef.current){
+    if(busy||commandInFlight.current||durableWriteInFlight.current||fastChanges.length||orderChanges.length||failedChanges.length||directReceiptRef.current){
       setActionError("توجد تغييرات قيد الحفظ. أكمل حفظها قبل تسجيل الخروج.");
       return;
     }
@@ -4229,6 +4229,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
   const materializedBeverages=useRef<{view:TodayViewModel;workspace:WorkspaceViewModel}|null>(null);
   const refreshEpoch=useRef(0);
   const commandInFlight=useRef(false);
+  const durableWriteInFlight=useRef(false);
   const commandTail=useRef<Promise<void>|null>(null);
   const [syncing,setSyncing]=useState(false);
   const syncSequence=useRef(0);
@@ -4264,7 +4265,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
   const reconnect=async()=>{
     if(reconnecting||accessBlocked.current)return;
     if(ownerRef.current){resumeKick.current(true);return;}
-    if(commandInFlight.current||fastQueue.current.length||orderQueue.current.length||fastRunning.current||orderRunning.current){
+    if(commandInFlight.current||durableWriteInFlight.current||fastQueue.current.length||orderQueue.current.length||fastRunning.current||orderRunning.current){
       setActionError("هناك حفظ جارٍ. جرّب التحديث بعد اكتماله.");return;
     }
     setReconnecting(true);setActionError(null);
@@ -4284,7 +4285,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
   useEffect(() => {
     const tick=()=>setNowMs(Date.now());
     let disposed=false,lastOnline=-Infinity;
-    const hasWrites=()=>commandInFlight.current||fastQueue.current.length>0||orderQueue.current.length>0||fastRunning.current||orderRunning.current;
+    const hasWrites=()=>commandInFlight.current||durableWriteInFlight.current||fastQueue.current.length>0||orderQueue.current.length>0||fastRunning.current||orderRunning.current;
     const eligible=()=>!disposed&&alive.current&&!accessBlocked.current&&!logoutInFlight.current&&document.visibilityState==="visible"&&!hasWrites()&&!prayerRefreshRef.current.pending;
     const recovery=createResumeRecovery({
       eligible,
@@ -4345,7 +4346,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
         nowMs:at,
         lastAttemptAt:state.lastAttemptAt,
         visible:document.visibilityState==="visible",
-        writesPending:commandInFlight.current||fastQueue.current.length>0||orderQueue.current.length>0,
+        writesPending:commandInFlight.current||durableWriteInFlight.current||fastQueue.current.length>0||orderQueue.current.length>0,
         refreshPending:state.pending||prayerRefreshRef.current.pending,
       }))return;
       state.lastAttemptAt=at;
@@ -4588,7 +4589,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
     const civilDue=!!dayBoundaryEndAt&&!!civilDate&&!!view?.localDate&&civilDate!==view.localDate;
     if(!prayerDue&&!dayDue&&!civilDue)return;
     const state=prayerRefreshRef.current;
-    if(accessBlocked.current||logoutInFlight.current||resumeRefreshRef.current.pending||state.pending||commandInFlight.current)return;
+    if(accessBlocked.current||logoutInFlight.current||resumeRefreshRef.current.pending||state.pending||commandInFlight.current||durableWriteInFlight.current)return;
     const key=civilDue?`civil:${civilDate}`:dayDue?`day:${dayBoundaryEndAt}`:`prayer:${at}`;
     if(state.key===key&&nowMs-state.lastAttempt<30_000)return;
     state.key=key;state.lastAttempt=nowMs;state.pending=true;
@@ -4760,25 +4761,31 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
       return false;
     }
     const entryId=attempt.intent.requestId!;
+    durableWriteInFlight.current=true;
     try{
-      // Write-ahead durability: persist the exact immutable request before
-      // network dispatch. The request ID and body are never regenerated.
-      const durableEntry=validateNoorDurableOutboxEntry(durableOwner,attempt.intent,attempt.command,entryId);
-      await putNoorDurableOutboxEntry(durableEntry);
-      if(ownerRef.current===durableOwner)setDurableEntries(previous=>[...previous.filter(item=>item.entryId!==entryId),durableEntry].sort((a,b)=>a.createdAt.localeCompare(b.createdAt)));
-      if(ownerRef.current!==durableOwner)return false;
-    }catch{
-      setActionError("تعذر حفظ التغيير محليًا بشكل آمن. لم نرسله إلى الخادم؛ تحقق من مساحة التخزين ثم أعد المحاولة.");
-      return false;
+      try{
+        // Write-ahead durability: persist the exact immutable request before
+        // network dispatch. The request ID and body are never regenerated.
+        const durableEntry=validateNoorDurableOutboxEntry(durableOwner,attempt.intent,attempt.command,entryId);
+        await putNoorDurableOutboxEntry(durableEntry);
+        if(ownerRef.current===durableOwner)setDurableEntries(previous=>[...previous.filter(item=>item.entryId!==entryId),durableEntry].sort((a,b)=>a.createdAt.localeCompare(b.createdAt)));
+        if(ownerRef.current!==durableOwner)return false;
+      }catch{
+        setActionError("تعذر حفظ التغيير محليًا بشكل آمن. لم نرسله إلى الخادم؛ تحقق من مساحة التخزين ثم أعد المحاولة.");
+        return false;
+      }
+      const ok=await runCommand(attempt.command,true,attempt.intent,reply=>{
+        if(reply.kind!=="unavailable")delete change.atomicAttempt;
+      });
+      if(ok){
+        try{await deleteNoorDurableOutboxEntry(durableOwner,entryId);if(ownerRef.current===durableOwner)setDurableEntries(previous=>previous.filter(item=>item.entryId!==entryId));}
+        catch{setActionError("تم تأكيد الحفظ على الخادم، لكن تعذر تنظيف سجل الحفظ المحلي. لا تنشئ تغييرًا جديدًا بدلًا منه.");}
+      }
+      return ok;
+    }finally{
+      durableWriteInFlight.current=false;
+      if(resumeDeferred.current)queueMicrotask(()=>resumeKick.current(true));
     }
-    const ok=await runCommand(attempt.command,true,attempt.intent,reply=>{
-      if(reply.kind!=="unavailable")delete change.atomicAttempt;
-    });
-    if(ok){
-      try{await deleteNoorDurableOutboxEntry(durableOwner,entryId);if(ownerRef.current===durableOwner)setDurableEntries(previous=>previous.filter(item=>item.entryId!==entryId));}
-      catch{setActionError("تم تأكيد الحفظ على الخادم، لكن تعذر تنظيف سجل الحفظ المحلي. لا تنشئ تغييرًا جديدًا بدلًا منه.");}
-    }
-    return ok;
   };
   const drainFast=async()=>{
     if(fastRunning.current||commandInFlight.current||!alive.current)return;fastRunning.current=true;
