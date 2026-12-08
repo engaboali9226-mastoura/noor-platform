@@ -1054,7 +1054,15 @@ for(const atomic of [false,true])test(`N3 latest cancel survives failed predeces
   assert.equal(requests.at(-1)!.command.completed,false);
   await act(async()=>requests.at(-1)!.resolve(reply(false)));
   if(atomic)console.log("N3 atomic stage 10: final response");
-  assert.equal(checkbox().checked,false);assert.equal(t.container.querySelector('.np-failed-save'),null);
+  if(atomic)console.log("N3 atomic stage 10a: before checked read");
+  const finalChecked=checkbox().checked;
+  if(atomic)console.log("N3 atomic stage 10b: checked read",finalChecked);
+  assert.equal(finalChecked,false);
+  if(atomic)console.log("N3 atomic stage 10c: after checked assert");
+  const failedNode=t.container.querySelector('.np-failed-save');
+  if(atomic)console.log("N3 atomic stage 10d: failed node read",!!failedNode);
+  assert.equal(failedNode,null);
+  if(atomic)console.log("N3 atomic stage 10e: assertions complete");
  }finally{if(atomic)console.log("N3 atomic cleanup 1: before unmount");await act(async()=>root.unmount());if(atomic)console.log("N3 atomic cleanup 2: after unmount");t.restore();if(atomic)console.log("N3 atomic cleanup 3: restored globals");t.dom.window.close();if(atomic)console.log("N3 atomic cleanup 4: closed DOM");}
 });
 test('N4 plain task completion remains interactive while saving',async()=>{
