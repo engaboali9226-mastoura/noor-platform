@@ -51,6 +51,9 @@ jobs:
       - name: Isolate the atomic N3 predecessor/retry regression
         working-directory: apps/web
         run: node ../../tools/hosting/generate-noor-brand-r369.mjs && node --import tsx --test --test-concurrency=1 --test-name-pattern='N3 latest cancel survives failed predecessor \(atomic\)' tests/noor-personal-application-view.spec.ts
+      - name: Isolate lone uncertain and prayer receipt cleanup regressions
+        working-directory: apps/web
+        run: node ../../tools/hosting/generate-noor-brand-r369.mjs && node --import tsx --test --test-concurrency=1 --test-name-pattern='N3 new choice after lone uncertain|N3 uncertain prayer receipt' tests/noor-personal-application-view.spec.ts
       - name: Run unchanged R265 work-entry suite in isolation
         working-directory: apps/web
         run: node --import tsx --test --test-concurrency=1 tests/noor-work-entry-r265.spec.ts
