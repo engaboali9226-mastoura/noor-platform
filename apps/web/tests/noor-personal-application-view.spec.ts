@@ -8,7 +8,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { DefinitionForm, NoorPersonalApplicationView, liveNextPrayer, nightCountdownState, civilDateLabels, formatLiveClock, headerLocationForTimeZone, nightMilestones, personalGreeting, remainingPrayerSeconds } from "../src/noor-personal-application-view.js";
 
-function installDom(){
+function installDom(options:{indexedDB?:boolean}={}){
   const dom=new JSDOM(
     '<!doctype html><html lang="ar" dir="rtl"><head><title>Noor Personal test</title></head><body><div id="root"></div></body></html>',
     {url:"https://noor.test/personal",runScripts:"outside-only"},
@@ -30,8 +30,8 @@ function installDom(){
     getComputedStyle:dom.window.getComputedStyle.bind(dom.window),
     fetch:async()=>new Response(JSON.stringify({current:{temperature_2m:29.4}}),{status:200,headers:{"content-type":"application/json"}}),
     IS_REACT_ACT_ENVIRONMENT:true,
-    indexedDB:new IDBFactory(),
   } as const;
+  if(options.indexedDB)Object.assign(globals,{indexedDB:new IDBFactory()});
   const previous=new Map<string,PropertyDescriptor|undefined>();
   for(const [key,value] of Object.entries(globals)){
     previous.set(key,Object.getOwnPropertyDescriptor(globalThis,key));
@@ -990,7 +990,7 @@ test("N7 mounted retry on online keeps Personal and coalesces focus",async()=>{
  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
 });
 test("N7 mounted recovery waits for pending save",async()=>{
- const t=installDom(),root=createRoot(t.container);let reads=0,commandStarted=false;let rejectSave:(r:Response)=>void=()=>{};
+ const t=installDom({indexedDB:true}),root=createRoot(t.container);let reads=0,commandStarted=false;let rejectSave:(r:Response)=>void=()=>{};
  Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>"visible"});
  const body={...today.today,workspace:workspace.workspace};
  const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status,headers:{"content-type":"application/json","X-Noor-Atomic-Save":"r386"}});
