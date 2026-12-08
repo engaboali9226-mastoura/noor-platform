@@ -1046,7 +1046,13 @@ for(const atomic of [false,true])test(`N3 latest cancel survives failed predeces
   }
   assert.equal(requests.at(-1)!.command.completed,false);
   await act(async()=>requests.at(-1)!.resolve(reply(false)));
-  await act(async()=>waitForCondition(()=>t.container.querySelector('[data-testid="r410-durable-recovery-review"]')===null,"acknowledged durable intent should be removed from the recovery review"));
+  await act(async()=>{
+    try{await waitForCondition(()=>t.container.querySelector('[data-testid="r410-durable-recovery-review"]')===null,"acknowledged durable intent should be removed from the recovery review");}
+    catch{
+      console.log("N3 atomic remaining save alerts:",[...t.container.querySelectorAll('.np-failed-save')].map(node=>node.textContent));
+      throw new Error("Acknowledged atomic save left a recovery/failure notice visible");
+    }
+  });
   assert.equal(checkbox().checked,false);
   const recoveryReview=t.container.querySelector('[data-testid="r410-durable-recovery-review"]');
   assert.equal(recoveryReview===null,true,"acknowledged durable intent should be removed from the recovery review");
