@@ -4162,10 +4162,11 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
   const resumeKick=useRef<(force?:boolean)=>void>(()=>{});
   const resumeDeferred=useRef(false);
   const ownerRef=useRef<string|null>(null);
-  ownerRef.current=result?.kind==="success"&&isRecord(result.today)&&isRecord(result.today.personalDay)&&typeof result.today.personalDay.userId==="string"?result.today.personalDay.userId:null;
+  const durableOwnerId=result?.kind==="success"&&isRecord(result.today)&&isRecord(result.today.personalDay)&&typeof result.today.personalDay.userId==="string"?result.today.personalDay.userId:null;
+  ownerRef.current=durableOwnerId;
   useEffect(()=>{
     let cancelled=false;
-    const owner=ownerRef.current;
+    const owner=durableOwnerId;
     if(!owner){setDurableEntries([]);return;}
     void listNoorDurableOutboxEntries(owner).then(entries=>{
       if(!cancelled&&ownerRef.current===owner)setDurableEntries(entries);
@@ -4173,7 +4174,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
       if(!cancelled)setActionError("تعذر قراءة سجل الحفظ المحلي المشفر. لم تُحذف أي تغييرات محفوظة محليًا.");
     });
     return()=>{cancelled=true;};
-  },[result]);
+  },[durableOwnerId]);
   const signOut=async()=>{
     if(logoutPending)return;
     if(busy||commandInFlight.current||durableWriteInFlight.current||fastChanges.length||orderChanges.length||failedChanges.length||directReceiptRef.current){
