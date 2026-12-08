@@ -4747,7 +4747,8 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
     if(attempt&&(!change.atomicOwner||change.atomicOwner!==ownerRef.current||!attempt.intent.requestId||!attempt.intent.requiresAtomic||!supportsR386AtomicSave())){
       setActionError("تعذر التحقق من صاحب إيصال الحفظ. لم يُرسل الطلب.");return false;
     }
-    if(!attempt||!ownerRef.current){
+    const durableOwner=ownerRef.current;
+    if(!attempt||!durableOwner){
       setActionError("تعذر حفظ التغيير بأمان: لم تتوفر هوية المالك أو نية R386 ثابتة. لم يُرسل الطلب.");
       return false;
     }
@@ -4755,9 +4756,10 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
     try{
       // Write-ahead durability: persist the exact immutable request before
       // network dispatch. The request ID and body are never regenerated.
-      const durableEntry=validateNoorDurableOutboxEntry(ownerRef.current,attempt.intent,attempt.command,entryId);
+      const durableEntry=validateNoorDurableOutboxEntry(durableOwner,attempt.intent,attempt.command,entryId);
       await putNoorDurableOutboxEntry(durableEntry);
-      setDurableEntries(previous=>[...previous.filter(item=>item.entryId!==entryId),durableEntry].sort((a,b)=>a.createdAt.localeCompare(b.createdAt)));
+      if(ownerRef.current===durableOwner)setDurableEntries(previous=>[...previous.filter(item=>item.entryId!==entryId),durableEntry].sort((a,b)=>a.createdAt.localeCompare(b.createdAt)));
+      if(ownerRef.current!==durableOwner)return false;
     }catch{
       setActionError("تعذر حفظ التغيير محليًا بشكل آمن. لم نرسله إلى الخادم؛ تحقق من مساحة التخزين ثم أعد المحاولة.");
       return false;
@@ -4766,7 +4768,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
       if(reply.kind!=="unavailable")delete change.atomicAttempt;
     });
     if(ok){
-      try{await deleteNoorDurableOutboxEntry(ownerRef.current,entryId);setDurableEntries(previous=>previous.filter(item=>item.entryId!==entryId));}
+      try{await deleteNoorDurableOutboxEntry(durableOwner,entryId);if(ownerRef.current===durableOwner)setDurableEntries(previous=>previous.filter(item=>item.entryId!==entryId));}
       catch{setActionError("تم تأكيد الحفظ على الخادم، لكن تعذر تنظيف سجل الحفظ المحلي. لا تنشئ تغييرًا جديدًا بدلًا منه.");}
     }
     return ok;
