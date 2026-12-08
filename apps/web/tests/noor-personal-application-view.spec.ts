@@ -3,6 +3,7 @@ import {NoorContextHelp} from "../src/noor-context-help-r382.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { JSDOM } from "jsdom";
+import { IDBFactory } from "fake-indexeddb";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { DefinitionForm, NoorPersonalApplicationView, liveNextPrayer, nightCountdownState, civilDateLabels, formatLiveClock, headerLocationForTimeZone, nightMilestones, personalGreeting, remainingPrayerSeconds } from "../src/noor-personal-application-view.js";
@@ -29,6 +30,7 @@ function installDom(){
     getComputedStyle:dom.window.getComputedStyle.bind(dom.window),
     fetch:async()=>new Response(JSON.stringify({current:{temperature_2m:29.4}}),{status:200,headers:{"content-type":"application/json"}}),
     IS_REACT_ACT_ENVIRONMENT:true,
+    indexedDB:new IDBFactory(),
   } as const;
   const previous=new Map<string,PropertyDescriptor|undefined>();
   for(const [key,value] of Object.entries(globals)){
