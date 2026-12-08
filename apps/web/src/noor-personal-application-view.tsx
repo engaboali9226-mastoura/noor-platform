@@ -4779,7 +4779,12 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
         if(reply.kind!=="unavailable")delete change.atomicAttempt;
       });
       if(ok){
-        try{await deleteNoorDurableOutboxEntry(durableOwner,entryId);if(ownerRef.current===durableOwner)setDurableEntries(previous=>previous.filter(item=>item.entryId!==entryId));}
+        try{
+          await deleteNoorDurableOutboxEntry(durableOwner,entryId);
+          const ownerStillCurrent=ownerRef.current===durableOwner;
+          console.log("R410 durable cleanup state",{ownerStillCurrent,ownerPresent:ownerRef.current!==null});
+          if(ownerStillCurrent)setDurableEntries(previous=>previous.filter(item=>item.entryId!==entryId));
+        }
         catch{setActionError("تم تأكيد الحفظ على الخادم، لكن تعذر تنظيف سجل الحفظ المحلي. لا تنشئ تغييرًا جديدًا بدلًا منه.");}
       }
       return ok;
