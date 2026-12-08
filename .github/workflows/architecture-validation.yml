@@ -1,3 +1,5 @@
+# Canonical validation for Noor platform architecture and release evidence.
+# Includes the R410 owner-fenced durable outbox hydration regression coverage.
 name: Architecture Validation
 
 on:
