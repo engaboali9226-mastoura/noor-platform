@@ -8,6 +8,7 @@
 # Observe the async cleanup outside React act so the committed UI state can flush.
 # Final R410 validation runs without temporary production-source diagnostics.
 # Lone uncertain atomic retry waits for its acknowledged recovery-review cleanup.
+# Prayer receipt retry also waits for the acknowledged outbox cleanup.
 name: R410 durable save browser tests
 on:
   pull_request:
