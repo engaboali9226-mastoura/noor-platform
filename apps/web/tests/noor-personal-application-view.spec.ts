@@ -343,7 +343,6 @@ test("R367 quick add changes form inside one centered overlay",async()=>{
  const t=installDom(),root=createRoot(t.container);
  try{
   await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:today,initialWorkspace:workspace})));
-  if(atomic)console.log("N3 atomic stage 3: mounted");
   await act(async()=>t.container.querySelector<HTMLButtonElement>('[data-testid="r324-nav-plus"]')!.click());
   const dialog=document.querySelector<HTMLElement>(".np-r324-quick-sheet")!;
   assert.deepEqual([...dialog.querySelectorAll(":scope > button")].map(button=>button.textContent),["إضافة مهمة","إضافة عادة","إضافة موعد"]);
@@ -1023,23 +1022,17 @@ for(const atomic of [false,true])test(`N3 latest cancel survives failed predeces
    return new Response('{}',{status:503});
  };
  try{
-  if(atomic)console.log("N3 atomic stage 1: before today fetch");
   if(atomic)await fetchNoorPersonalToday();
-  if(atomic)console.log("N3 atomic stage 2: today fetched");
   await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:today,initialWorkspace:workspace})));
   await act(async()=>checkbox().click());
   await act(async()=>checkbox().click());
   await act(async()=>waitForCondition(()=>requests.length===1,"atomic write should dispatch after IndexedDB commit"));
-  if(atomic)console.log("N3 atomic stage 4: first dispatch");
   assert.equal(checkbox().checked,false);assert.equal(requests.length,1);
   await act(async()=>requests[0]!.resolve(new Response('{}',{status:503})));
-  if(atomic)console.log("N3 atomic stage 5: first response");
   assert.equal(requests.length,1,'do not automatically dispatch after an ambiguous save');
   assert.match(t.container.querySelector('[data-testid="n3-latest-choice"]')?.textContent??'',/إلغاء الإتمام/);
   await act(async()=>retry().click());
-  if(atomic)console.log("N3 atomic stage 6: retry clicked");
   await act(async()=>waitForCondition(()=>requests.length===2,"retry should dispatch after the same intent is persisted"));
-  if(atomic)console.log("N3 atomic stage 7: retry dispatched");
   assert.equal(requests.length,2);
   if(atomic){
     assert.ok(requests[0]!.id);assert.equal(requests[1]!.id,requests[0]!.id);
@@ -1053,17 +1046,10 @@ for(const atomic of [false,true])test(`N3 latest cancel survives failed predeces
   }
   assert.equal(requests.at(-1)!.command.completed,false);
   await act(async()=>requests.at(-1)!.resolve(reply(false)));
-  if(atomic)console.log("N3 atomic stage 10: final response");
-  if(atomic)console.log("N3 atomic stage 10a: before checked read");
-  const finalChecked=checkbox().checked;
-  if(atomic)console.log("N3 atomic stage 10b: checked read",finalChecked);
-  assert.equal(finalChecked,false);
-  if(atomic)console.log("N3 atomic stage 10c: after checked assert");
-  const failedNode=t.container.querySelector('.np-failed-save');
-  if(atomic)console.log("N3 atomic stage 10d: failed node read",!!failedNode);
-  assert.equal(failedNode,null);
-  if(atomic)console.log("N3 atomic stage 10e: assertions complete");
- }finally{if(atomic)console.log("N3 atomic cleanup 1: before unmount");await act(async()=>root.unmount());if(atomic)console.log("N3 atomic cleanup 2: after unmount");t.restore();if(atomic)console.log("N3 atomic cleanup 3: restored globals");t.dom.window.close();if(atomic)console.log("N3 atomic cleanup 4: closed DOM");}
+  await act(async()=>waitForCondition(()=>t.container.querySelector('[data-testid="r410-durable-recovery-review"]')===null,"acknowledged durable intent should be removed from the recovery review"));
+  assert.equal(checkbox().checked,false);
+  assert.equal(t.container.querySelector('.np-failed-save')===null,true,"successful retry and latest choice should clear save notices");
+ }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
 });
 test('N4 plain task completion remains interactive while saving',async()=>{
  const t=installDom(),root=createRoot(t.container),requests:{command:any;resolve:(r:Response)=>void}[]=[];
