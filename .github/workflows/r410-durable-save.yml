@@ -27,6 +27,15 @@ jobs:
       - name: Test encrypted outbox and reconnect regression
         working-directory: apps/web
         run: node ../../tools/hosting/generate-noor-brand-r369.mjs && node --import tsx --test --test-concurrency=1 tests/noor-personal-durable-outbox-r410.spec.ts tests/noor-r296-compact-reconnect.spec.ts
-      - name: Test R410 atomic save and recovery integration paths
+      - name: Test R410 N7 mounted recovery waits for pending save
         working-directory: apps/web
-        run: node --import tsx --test --test-concurrency=1 --test-name-pattern='N7 mounted recovery waits for pending save|N3 latest cancel survives failed predecessor \(atomic\)|N3 new choice after lone uncertain atomic completion retains original receipt|N3 uncertain prayer receipt cannot be replaced by another choice' tests/noor-personal-application-view.spec.ts
+        run: node --import tsx --test --test-concurrency=1 --test-name-pattern='N7 mounted recovery waits for pending save' tests/noor-personal-application-view.spec.ts
+      - name: Test R410 N3 latest cancel survives failed predecessor (atomic)
+        working-directory: apps/web
+        run: node --import tsx --test --test-concurrency=1 --test-name-pattern='N3 latest cancel survives failed predecessor \\(atomic\\)' tests/noor-personal-application-view.spec.ts
+      - name: Test R410 N3 new choice after lone uncertain atomic completion retains original receipt
+        working-directory: apps/web
+        run: node --import tsx --test --test-concurrency=1 --test-name-pattern='N3 new choice after lone uncertain atomic completion retains original receipt' tests/noor-personal-application-view.spec.ts
+      - name: Test R410 N3 uncertain prayer receipt cannot be replaced by another choice
+        working-directory: apps/web
+        run: node --import tsx --test --test-concurrency=1 --test-name-pattern='N3 uncertain prayer receipt cannot be replaced by another choice' tests/noor-personal-application-view.spec.ts
