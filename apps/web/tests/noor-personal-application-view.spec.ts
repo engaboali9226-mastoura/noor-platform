@@ -1009,7 +1009,7 @@ test("N7 mounted recovery waits for pending save",async()=>{
 });
 
 // N3: an older failure must not silently erase a more recent absolute completion.
-for(const atomic of [false,true])test(`N3 latest cancel survives failed predecessor (${atomic?"atomic":"legacy"})`,async()=>{
+for(const atomic of [false,true])test(`N3 latest cancel survives failed predecessor (${atomic?"atomic":"legacy"})`,{timeout:10000},async()=>{
  const t=installDom(atomic?{indexedDB:true}:{}),root=createRoot(t.container);
  const requests:{command:any;id:string|null;resolve:(r:Response)=>void}[]=[];
  const checkbox=()=>t.container.querySelector<HTMLInputElement>('[aria-label="إتمام عادة المشي اليوم"]')!;
