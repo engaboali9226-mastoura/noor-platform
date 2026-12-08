@@ -45,7 +45,7 @@ test("R410 isolated N3 latest cancel survives failed predecessor (atomic)",{time
   await act(async()=>requests[0]!.resolve(new Response('{}',{status:503})));
   assert.equal(requests.length,1,'do not automatically dispatch after an ambiguous save');
   assert.match(t.container.querySelector('[data-testid="n3-latest-choice"]')?.textContent??'',/إلغاء الإتمام/);
-  await act(async()=>retry().click());
+  act(()=>retry().click());
   await waitForCondition(()=>requests.length===2,"retry should dispatch after the same intent is persisted");
   assert.equal(requests.length,2);
   assert.ok(requests[0]!.id);assert.equal(requests[1]!.id,requests[0]!.id);
