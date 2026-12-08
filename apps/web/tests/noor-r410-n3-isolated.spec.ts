@@ -38,21 +38,21 @@ test("R410 isolated N3 latest cancel survives failed predecessor (atomic)",{time
  try{
   await fetchNoorPersonalToday();
   await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:today,initialWorkspace:workspace})));
-  await act(async()=>checkbox().click());
-  await act(async()=>checkbox().click());
-  await act(async()=>waitForCondition(()=>requests.length===1,"atomic write should dispatch after IndexedDB commit"));
+  act(()=>checkbox().click());
+  act(()=>checkbox().click());
+  await waitForCondition(()=>requests.length===1,"atomic write should dispatch after IndexedDB commit");
   assert.equal(checkbox().checked,false);assert.equal(requests.length,1);
   await act(async()=>requests[0]!.resolve(new Response('{}',{status:503})));
   assert.equal(requests.length,1,'do not automatically dispatch after an ambiguous save');
   assert.match(t.container.querySelector('[data-testid="n3-latest-choice"]')?.textContent??'',/إلغاء الإتمام/);
   await act(async()=>retry().click());
-  await act(async()=>waitForCondition(()=>requests.length===2,"retry should dispatch after the same intent is persisted"));
+  await waitForCondition(()=>requests.length===2,"retry should dispatch after the same intent is persisted");
   assert.equal(requests.length,2);
   assert.ok(requests[0]!.id);assert.equal(requests[1]!.id,requests[0]!.id);
   assert.deepEqual(requests[1]!.command,requests[0]!.command);
   assert.equal(checkbox().checked,false,'old receipt must not flash checked');
   await act(async()=>requests[1]!.resolve(reply(true)));
-  await act(async()=>waitForCondition(()=>requests.length===3,"newer absolute choice should dispatch after its own durable write"));
+  await waitForCondition(()=>requests.length===3,"newer absolute choice should dispatch after its own durable write");
   assert.equal(requests.length,3);assert.notEqual(requests[2]!.id,requests[0]!.id);
   assert.equal(requests.at(-1)!.command.completed,false);
   await act(async()=>requests.at(-1)!.resolve(reply(false)));
@@ -73,14 +73,14 @@ test("N3 new choice after lone uncertain atomic completion retains original rece
  try{
   await fetchNoorPersonalToday();
   await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:today,initialWorkspace:workspace})));
-  await act(async()=>check().click());
-  await act(async()=>waitForCondition(()=>requests.length===1,"first atomic completion should dispatch after local persistence"));
+  act(()=>check().click());
+  await waitForCondition(()=>requests.length===1,"first atomic completion should dispatch after local persistence");
   await act(async()=>requests[0]!.resolve(new Response('{}',{status:503})));
   assert.equal(check().checked,false);assert.ok(requests[0]!.id);
-  await act(async()=>check().click());assert.equal(requests.length,1);
+  act(()=>check().click());assert.equal(requests.length,1);
   assert.match(t.container.querySelector('[data-testid="n3-latest-choice"]')?.textContent??'',/إتمام/);
-  await act(async()=>[...t.container.querySelectorAll<HTMLButtonElement>('.np-failed-save button')].find(b=>b.textContent==='إعادة المحاولة')!.click());
-  await act(async()=>waitForCondition(()=>requests.length===2,"atomic retry should dispatch after local persistence"));
+  act(()=>[...t.container.querySelectorAll<HTMLButtonElement>('.np-failed-save button')].find(b=>b.textContent==='إعادة المحاولة')!.click());
+  await waitForCondition(()=>requests.length===2,"atomic retry should dispatch after local persistence");
   assert.equal(requests.length,2);assert.equal(requests[1]!.id,requests[0]!.id);assert.deepEqual(requests[1]!.command,requests[0]!.command);
   await act(async()=>requests[1]!.resolve(reply(true)));
   // The latest absolute value is already satisfied by the confirmed receipt.
@@ -100,19 +100,19 @@ test("N3 uncertain prayer receipt cannot be replaced by another choice",async()=
   return new Response('{}',{status:503});
  };
  const choice=()=>t.container.querySelector<HTMLButtonElement>('[role="checkbox"][aria-label="تسجيل أداء صلاة الفجر"]')!;
- const click=async(label:string,selector='.np-prayer-record-dialog button')=>act(async()=>{const b=[...document.querySelectorAll<HTMLButtonElement>(selector)].find(b=>b.textContent?.trim()===label);assert.ok(b,label);b.click();});
+ const click=async(label:string,selector='.np-prayer-record-dialog button')=>{const b=[...document.querySelectorAll<HTMLButtonElement>(selector)].find(b=>b.textContent?.trim()===label);assert.ok(b,label);act(()=>b.click());};
  try{
   await fetchNoorPersonalToday();
   await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult,initialWorkspace:input})));
   await act(async()=>choice().click());await click('جماعة بعد وقتها بعذر');await click('حفظ الأداء');
-  await act(async()=>waitForCondition(()=>requests.length===1,"prayer command should dispatch after local persistence"));
+  await waitForCondition(()=>requests.length===1,"prayer command should dispatch after local persistence");
   assert.equal(requests.length,1);assert.ok(requests[0]!.id);
   await act(async()=>requests[0]!.resolve(new Response('{}',{status:503})));
   await act(async()=>choice().click());await click('جماعة بعد وقتها بغير عذر');await click('حفظ الأداء');
   assert.equal(requests.length,1);assert.ok(t.container.querySelector('.np-failed-save'));
   await act(async()=>document.querySelector<HTMLButtonElement>('[aria-label="إغلاق تسجيل الصلاة"]')!.click());
   await click('إعادة المحاولة','.np-failed-save button');
-  await act(async()=>waitForCondition(()=>requests.length===2,"prayer retry should dispatch after local persistence"));
+  await waitForCondition(()=>requests.length===2,"prayer retry should dispatch after local persistence");
   assert.equal(requests.length,2);assert.equal(requests[1]!.id,requests[0]!.id);assert.deepEqual(requests[1]!.command,requests[0]!.command);
   const confirmed={...input.workspace,prayerHistoryR331:[{date:requests[0]!.command.localDate,records:[{key:'fajr',mode:'group',timing:'late',lateGroupExcuse:'excused',recordedAt:new Date().toISOString()}]}]};
   await act(async()=>requests[1]!.resolve(new Response(JSON.stringify({workspace:confirmed,executions:[...initialResult.today.tasks,...initialResult.today.habits.map(e=>({...e,status:'Completed'}))],personalDayId:'day',materializationRequired:false}),{status:200,headers})));
