@@ -59,3 +59,64 @@ test("R410 isolated N3 latest cancel survives failed predecessor (atomic)",{time
   assert.equal(checkbox().checked,false);assert.equal(t.container.querySelector('.np-failed-save'),null);
  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
 });
+
+test("N3 new choice after lone uncertain atomic completion retains original receipt",{timeout:10000},async()=>{
+ const t=installDom({indexedDB:true}),root=createRoot(t.container),requests:{command:any;id:string|null;resolve:(r:Response)=>void}[]=[];
+ const headers={"content-type":"application/json","X-Noor-Atomic-Save":"r386"};
+ const check=()=>t.container.querySelector<HTMLInputElement>('[aria-label="إتمام عادة المشي اليوم"]')!;
+ const reply=(completed:boolean)=>new Response(JSON.stringify({workspace:workspace.workspace,executions:[...today.today.tasks,...today.today.habits.map(e=>({...e,status:completed?'Completed':'Pending'}))],personalDayId:'day',materializationRequired:false}),{status:200,headers});
+ globalThis.fetch=async(url,init)=>{
+   if(String(url).includes('/command'))return new Promise<Response>(resolve=>requests.push({command:JSON.parse(String(init?.body)),id:new Headers(init?.headers).get('X-Noor-Request-Id'),resolve}));
+   if(String(url)==='/api/noor/personal/today')return new Response(JSON.stringify({...today.today,workspace:workspace.workspace}),{status:200,headers});
+   return new Response('{}',{status:503});
+ };
+ try{
+  await fetchNoorPersonalToday();
+  await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:today,initialWorkspace:workspace})));
+  await act(async()=>check().click());
+  await act(async()=>waitForCondition(()=>requests.length===1,"first atomic completion should dispatch after local persistence"));
+  await act(async()=>requests[0]!.resolve(new Response('{}',{status:503})));
+  assert.equal(check().checked,false);assert.ok(requests[0]!.id);
+  await act(async()=>check().click());assert.equal(requests.length,1);
+  assert.match(t.container.querySelector('[data-testid="n3-latest-choice"]')?.textContent??'',/إتمام/);
+  await act(async()=>[...t.container.querySelectorAll<HTMLButtonElement>('.np-failed-save button')].find(b=>b.textContent==='إعادة المحاولة')!.click());
+  await act(async()=>waitForCondition(()=>requests.length===2,"atomic retry should dispatch after local persistence"));
+  assert.equal(requests.length,2);assert.equal(requests[1]!.id,requests[0]!.id);assert.deepEqual(requests[1]!.command,requests[0]!.command);
+  await act(async()=>requests[1]!.resolve(reply(true)));
+  // The latest absolute value is already satisfied by the confirmed receipt.
+  assert.equal(requests.length,2,'same intended value does not need a second write');
+  assert.equal(check().checked,true);assert.equal(t.container.querySelector('.np-failed-save'),null);
+ }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
+},{timeout:10000});
+
+test("N3 uncertain prayer receipt cannot be replaced by another choice",async()=>{
+ const t=installDom({indexedDB:true}),root=createRoot(t.container),requests:{command:any;id:string|null;resolve:(r:Response)=>void}[]=[];
+ const input={...workspace,workspace:{...workspace.workspace,definitions:[workspace.workspace.definitions[0]!,{...workspace.workspace.definitions[1]!,title:"صلاة الفجر"}]}};
+ const initialResult={...today,today:{...today.today,islamicContext:{...today.today.islamicContext,prayerTimes:{...today.today.islamicContext.prayerTimes,fajr:new Date(Date.now()-60_000).toISOString()}}}};
+ const headers={"content-type":"application/json","X-Noor-Atomic-Save":"r386"};
+ globalThis.fetch=async(url,init)=>{
+  if(String(url).includes('/command'))return new Promise<Response>(resolve=>requests.push({command:JSON.parse(String(init?.body)),id:new Headers(init?.headers).get('X-Noor-Request-Id'),resolve}));
+  if(String(url).endsWith('/today'))return new Response(JSON.stringify({...initialResult.today,workspace:input.workspace}),{status:200,headers});
+  return new Response('{}',{status:503});
+ };
+ const choice=()=>t.container.querySelector<HTMLButtonElement>('[role="checkbox"][aria-label="تسجيل أداء صلاة الفجر"]')!;
+ const click=async(label:string,selector='.np-prayer-record-dialog button')=>act(async()=>{const b=[...document.querySelectorAll<HTMLButtonElement>(selector)].find(b=>b.textContent?.trim()===label);assert.ok(b,label);b.click();});
+ try{
+  await fetchNoorPersonalToday();
+  await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult,initialWorkspace:input})));
+  await act(async()=>choice().click());await click('جماعة بعد وقتها بعذر');await click('حفظ الأداء');
+  await act(async()=>waitForCondition(()=>requests.length===1,"prayer command should dispatch after local persistence"));
+  assert.equal(requests.length,1);assert.ok(requests[0]!.id);
+  await act(async()=>requests[0]!.resolve(new Response('{}',{status:503})));
+  await act(async()=>choice().click());await click('جماعة بعد وقتها بغير عذر');await click('حفظ الأداء');
+  assert.equal(requests.length,1);assert.ok(t.container.querySelector('.np-failed-save'));
+  await act(async()=>document.querySelector<HTMLButtonElement>('[aria-label="إغلاق تسجيل الصلاة"]')!.click());
+  await click('إعادة المحاولة','.np-failed-save button');
+  await act(async()=>waitForCondition(()=>requests.length===2,"prayer retry should dispatch after local persistence"));
+  assert.equal(requests.length,2);assert.equal(requests[1]!.id,requests[0]!.id);assert.deepEqual(requests[1]!.command,requests[0]!.command);
+  const confirmed={...input.workspace,prayerHistoryR331:[{date:requests[0]!.command.localDate,records:[{key:'fajr',mode:'group',timing:'late',lateGroupExcuse:'excused',recordedAt:new Date().toISOString()}]}]};
+  await act(async()=>requests[1]!.resolve(new Response(JSON.stringify({workspace:confirmed,executions:[...initialResult.today.tasks,...initialResult.today.habits.map(e=>({...e,status:'Completed'}))],personalDayId:'day',materializationRequired:false}),{status:200,headers})));
+  assert.equal(t.container.querySelector('.np-failed-save'),null);
+ }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
+});
+
