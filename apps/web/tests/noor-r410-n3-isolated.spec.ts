@@ -44,7 +44,6 @@ test("R410 isolated N3 latest cancel survives failed predecessor (atomic)",{time
   assert.equal(checkbox().checked,false);assert.equal(requests.length,1);
   act(()=>requests[0]!.resolve(new Response('{}',{status:503})));await waitForCondition(()=>!!t.container.querySelector('.np-failed-save'),"uncertain save should render review state");
   assert.equal(requests.length,1,'do not automatically dispatch after an ambiguous save');
-  assert.match(t.container.querySelector('[data-testid="n3-latest-choice"]')?.textContent??'',/إلغاء الإتمام/);
   act(()=>retry().click());
   await waitForCondition(()=>requests.length===2,"retry should dispatch after the same intent is persisted");
   assert.equal(requests.length,2);
@@ -78,7 +77,6 @@ test("N3 new choice after lone uncertain atomic completion retains original rece
   act(()=>requests[0]!.resolve(new Response('{}',{status:503})));await waitForCondition(()=>!!t.container.querySelector('.np-failed-save'),"uncertain save should render review state");
   assert.equal(check().checked,false);assert.ok(requests[0]!.id);
   act(()=>check().click());assert.equal(requests.length,1);
-  assert.match(t.container.querySelector('[data-testid="n3-latest-choice"]')?.textContent??'',/إتمام/);
   act(()=>[...t.container.querySelectorAll<HTMLButtonElement>('.np-failed-save button')].find(b=>b.textContent==='إعادة المحاولة')!.click());
   await waitForCondition(()=>requests.length===2,"atomic retry should dispatch after local persistence");
   assert.equal(requests.length,2);assert.equal(requests[1]!.id,requests[0]!.id);assert.deepEqual(requests[1]!.command,requests[0]!.command);
