@@ -1,3 +1,5 @@
+# Canonical validation for Noor platform architecture and release evidence.
+# Includes the R410 owner-fenced durable outbox hydration regression coverage.
 name: Architecture Validation
 
 on:
@@ -26,10 +28,10 @@ jobs:
           cache: npm
 
       - name: R386 isolated PostgreSQL 17 concurrency and persistence proof
-        if: startsWith(github.head_ref, 'foundation/r386-')
+        if: startsWith(github.head_ref, 'foundation/r386-') || github.head_ref == 'work/r410-durable-save-clean'
         run: bash tools/data-foundation/r386/run-isolated-ci.sh
       - name: R386 offline legacy event contract
-        if: startsWith(github.head_ref, 'foundation/r386-')
+        if: startsWith(github.head_ref, 'foundation/r386-') || github.head_ref == 'work/r410-durable-save-clean'
         run: node --test tools/data-foundation/r386/*.test.mjs
       - name: Run canonical architecture validation
         run: bash tools/ci/run-architecture-validation.sh

@@ -1,0 +1,59 @@
+# Diagnostic isolated regression coverage for durable R410 behavior.
+# Includes the atomic N3 cleanup assertions used to localize ambiguous-save test failures.
+# The N3 atomic fixture also serves valid today/workspace capability responses.
+# Verify that acknowledged R386 outbox entries disappear from the mounted recovery review.
+# Trace owner fencing when the acknowledged outbox record is removed.
+# Guard initial outbox hydration against stale reads racing local writes and acknowledgements.
+# Trace the hydration revision fence and state removal ordering in the atomic N3 case.
+# Observe the async cleanup outside React act so the committed UI state can flush.
+# Final R410 validation runs without temporary production-source diagnostics.
+# Lone uncertain atomic retry waits for its acknowledged recovery-review cleanup.
+# Prayer receipt retry also waits for the acknowledged outbox cleanup.
+name: R410 durable save browser tests
+on:
+  pull_request:
+    paths:
+      - 'apps/web/src/noor-personal-application-view.tsx'
+      - 'apps/web/src/noor-personal-durable-outbox-r410.ts'
+      - 'apps/web/tests/noor-personal-application-view.spec.ts'
+      - 'apps/web/tests/noor-r410-n3-isolated.spec.ts'
+      - 'apps/web/tests/noor-personal-durable-outbox-r410.spec.ts'
+      - 'apps/web/tests/noor-r296-compact-reconnect.spec.ts'
+      - 'apps/web/package.json'
+      - 'package-lock.json'
+      - '.github/workflows/r410-durable-save.yml'
+permissions:
+  contents: read
+jobs:
+  durable-save:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Test encrypted outbox and reconnect regression
+        working-directory: apps/web
+        run: node ../../tools/hosting/generate-noor-brand-r369.mjs && node --import tsx --test --test-concurrency=1 tests/noor-personal-durable-outbox-r410.spec.ts tests/noor-r296-compact-reconnect.spec.ts
+      - name: Test R410 N7 mounted recovery waits for pending save
+        working-directory: apps/web
+        run: node --import tsx --test --test-concurrency=1 --test-name-pattern='N7 mounted recovery waits for pending save' tests/noor-personal-application-view.spec.ts
+      - name: Test R410 uncertain write remains encrypted and is not replayed
+        working-directory: apps/web
+        run: node --import tsx --test --test-concurrency=1 tests/noor-r410-n3-isolated.spec.ts
+      - name: Test multiple rapid habit completions remain queued until acknowledged
+        working-directory: apps/web
+        run: node ../../tools/hosting/generate-noor-brand-r369.mjs && node --import tsx --test --test-concurrency=1 --test-name-pattern='R410 queues five distinct habit completions' tests/noor-personal-application-view.spec.ts
+      - name: Isolate the atomic N3 predecessor/retry regression
+        working-directory: apps/web
+        run: node ../../tools/hosting/generate-noor-brand-r369.mjs && node --import tsx --test --test-concurrency=1 --test-name-pattern='N3 latest cancel survives failed predecessor \(atomic\)' tests/noor-personal-application-view.spec.ts
+      - name: Isolate lone uncertain and prayer receipt cleanup regressions
+        working-directory: apps/web
+        run: node ../../tools/hosting/generate-noor-brand-r369.mjs && node --import tsx --test --test-concurrency=1 --test-name-pattern='N3 new choice after lone uncertain|N3 uncertain prayer receipt' tests/noor-personal-application-view.spec.ts
+      - name: Run unchanged R265 work-entry suite in isolation
+        working-directory: apps/web
+        run: node --import tsx --test --test-concurrency=1 tests/noor-work-entry-r265.spec.ts

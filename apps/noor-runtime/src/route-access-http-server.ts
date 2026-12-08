@@ -829,6 +829,15 @@ async function handlePersonalCommand(
     writeEmpty(response,400);
     return;
   }
+  const commandType = parsed && typeof parsed === "object" && "type" in parsed
+    && typeof parsed.type === "string" ? parsed.type : "unknown";
+  const atomicSaveProtocol = executor.atomicSaveProtocol ?? "legacy";
+  console.info("[NOOR_SAVE_DIAGNOSTIC]", JSON.stringify({
+    stage: "command-dispatch",
+    commandType,
+    requestIdPresent: typeof requestId === "string",
+    atomicSaveProtocol,
+  }));
   const result = await executor.executeCommand({
     ...(requestId===undefined?{}:{requestId}),
     sessionId:
@@ -837,6 +846,12 @@ async function handlePersonalCommand(
       ),
     command: parsed,
   });
+  console.info("[NOOR_SAVE_DIAGNOSTIC]", JSON.stringify({
+    stage: "command-result",
+    commandType,
+    status: result.status,
+    atomicSaveProtocol,
+  }));
 
   if(result.status===200){
     if(result.body===undefined){writeEmpty(response,500);return;}

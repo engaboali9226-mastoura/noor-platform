@@ -17,6 +17,7 @@ import type {NoorBeveragePlanR294,NoorCountdownPlanR301} from "./noor-personal-t
 import {UpcomingCountdownR301} from "./noor-upcoming-countdown-r301.js";
 import {appointmentInstantR324,remainingAppointment,religiousEventsR324} from "./noor-upcoming-events-r324.js";
 import {createResumeRecovery} from "./noor-resume-retry.js";
+import { isNoorDurableOutboxCommand, validateNoorDurableOutboxEntry, putNoorDurableOutboxEntry, listNoorDurableOutboxEntries, deleteNoorDurableOutboxEntry, type NoorDurableOutboxEntry } from "./noor-personal-durable-outbox-r410.js";
 import {shouldRefreshNoorOnResume} from "./noor-resume-sync-r259.js";
 import {revokeNoorBrowserSessionR269} from "./noor-session-logout-client-r269.js";
 import type {NoorTaskSessionDraft} from "./noor-personal-today-client.js";
@@ -4136,9 +4137,10 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
   const [orderChanges,setOrderChanges]=useState<OrderCommand[]>([]),[orderError,setOrderError]=useState("");
   const fastQueue=useRef<FastChange[]>([]),fastRunning=useRef(false),alive=useRef(true);
   const [fastChanges,setFastChanges]=useState<FastChange[]>([]),[failedChanges,setFailedChanges]=useState<FastChange[]>([]);
+  const [durableEntries,setDurableEntries]=useState<readonly NoorDurableOutboxEntry[]>([]);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
   useEffect(()=>{
-    const pending=()=>!!(commandInFlight.current||fastQueue.current.length||orderQueue.current.length||failedChanges.length||directReceiptRef.current);
+    const pending=()=>!!(commandInFlight.current||durableWriteInFlight.current||fastQueue.current.length||orderQueue.current.length||failedChanges.length||directReceiptRef.current);
     const warn=(e:BeforeUnloadEvent)=>{if(pending()){e.preventDefault();e.returnValue='';}};
     const warnRoute=(e:Event)=>{if(pending())e.preventDefault();};
     window.addEventListener('beforeunload',warn);
@@ -4160,10 +4162,24 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
   const resumeKick=useRef<(force?:boolean)=>void>(()=>{});
   const resumeDeferred=useRef(false);
   const ownerRef=useRef<string|null>(null);
-  ownerRef.current=result?.kind==="success"&&isRecord(result.today)&&isRecord(result.today.personalDay)&&typeof result.today.personalDay.userId==="string"?result.today.personalDay.userId:null;
+  const durableOutboxRevision=useRef(0);
+  const durableOwnerId=result?.kind==="success"&&isRecord(result.today)&&isRecord(result.today.personalDay)&&typeof result.today.personalDay.userId==="string"?result.today.personalDay.userId:null;
+  ownerRef.current=durableOwnerId;
+  useEffect(()=>{
+    let cancelled=false;
+    const owner=durableOwnerId;
+    const revision=++durableOutboxRevision.current;
+    if(!owner){setDurableEntries([]);return;}
+    void listNoorDurableOutboxEntries(owner).then(entries=>{
+      if(!cancelled&&ownerRef.current===owner&&durableOutboxRevision.current===revision)setDurableEntries(entries);
+    }).catch(()=>{
+      if(!cancelled)setActionError("تعذر قراءة سجل الحفظ المحلي المشفر. لا تُحذف أي تغييرات محفوظة محليًا.");
+    });
+    return()=>{cancelled=true;};
+  },[durableOwnerId]);
   const signOut=async()=>{
     if(logoutPending)return;
-    if(busy||commandInFlight.current||fastChanges.length||orderChanges.length||failedChanges.length||directReceiptRef.current){
+    if(busy||commandInFlight.current||durableWriteInFlight.current||fastChanges.length||orderChanges.length||failedChanges.length||directReceiptRef.current){
       setActionError("توجد تغييرات قيد الحفظ. أكمل حفظها قبل تسجيل الخروج.");
       return;
     }
@@ -4216,6 +4232,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
   const materializedBeverages=useRef<{view:TodayViewModel;workspace:WorkspaceViewModel}|null>(null);
   const refreshEpoch=useRef(0);
   const commandInFlight=useRef(false);
+  const durableWriteInFlight=useRef(false);
   const commandTail=useRef<Promise<void>|null>(null);
   const [syncing,setSyncing]=useState(false);
   const syncSequence=useRef(0);
@@ -4251,7 +4268,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
   const reconnect=async()=>{
     if(reconnecting||accessBlocked.current)return;
     if(ownerRef.current){resumeKick.current(true);return;}
-    if(commandInFlight.current||fastQueue.current.length||orderQueue.current.length||fastRunning.current||orderRunning.current){
+    if(commandInFlight.current||durableWriteInFlight.current||fastQueue.current.length||orderQueue.current.length||fastRunning.current||orderRunning.current){
       setActionError("هناك حفظ جارٍ. جرّب التحديث بعد اكتماله.");return;
     }
     setReconnecting(true);setActionError(null);
@@ -4271,7 +4288,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
   useEffect(() => {
     const tick=()=>setNowMs(Date.now());
     let disposed=false,lastOnline=-Infinity;
-    const hasWrites=()=>commandInFlight.current||fastQueue.current.length>0||orderQueue.current.length>0||fastRunning.current||orderRunning.current;
+    const hasWrites=()=>commandInFlight.current||durableWriteInFlight.current||fastQueue.current.length>0||orderQueue.current.length>0||fastRunning.current||orderRunning.current;
     const eligible=()=>!disposed&&alive.current&&!accessBlocked.current&&!logoutInFlight.current&&document.visibilityState==="visible"&&!hasWrites()&&!prayerRefreshRef.current.pending;
     const recovery=createResumeRecovery({
       eligible,
@@ -4332,7 +4349,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
         nowMs:at,
         lastAttemptAt:state.lastAttemptAt,
         visible:document.visibilityState==="visible",
-        writesPending:commandInFlight.current||fastQueue.current.length>0||orderQueue.current.length>0,
+        writesPending:commandInFlight.current||durableWriteInFlight.current||fastQueue.current.length>0||orderQueue.current.length>0,
         refreshPending:state.pending||prayerRefreshRef.current.pending,
       }))return;
       state.lastAttemptAt=at;
@@ -4575,7 +4592,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
     const civilDue=!!dayBoundaryEndAt&&!!civilDate&&!!view?.localDate&&civilDate!==view.localDate;
     if(!prayerDue&&!dayDue&&!civilDue)return;
     const state=prayerRefreshRef.current;
-    if(accessBlocked.current||logoutInFlight.current||resumeRefreshRef.current.pending||state.pending||commandInFlight.current)return;
+    if(accessBlocked.current||logoutInFlight.current||resumeRefreshRef.current.pending||state.pending||commandInFlight.current||durableWriteInFlight.current)return;
     const key=civilDue?`civil:${civilDate}`:dayDue?`day:${dayBoundaryEndAt}`:`prayer:${at}`;
     if(state.key===key&&nowMs-state.lastAttempt<30_000)return;
     state.key=key;state.lastAttempt=nowMs;state.pending=true;
@@ -4662,7 +4679,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
 
   const retryDirectSave=async()=>{
     const receipt=directReceiptRef.current;
-    if(!receipt||directRetryRunning.current||commandInFlight.current||accessBlocked.current||logoutInFlight.current)return;
+    if(!receipt||directRetryRunning.current||commandInFlight.current||durableWriteInFlight.current||accessBlocked.current||logoutInFlight.current)return;
     if(receipt.owner!==ownerRef.current||!supportsR386AtomicSave()){
       setActionError("تعذر التحقق من صاحب طلب الحفظ. لم يُرسل الطلب.");return;
     }
@@ -4676,7 +4693,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
     }finally{directRetryRunning.current=false;if(alive.current)setDirectRetrying(false);}
   };
   const drainOrder=async()=>{
-    if(orderRunning.current||commandInFlight.current||!alive.current)return;orderRunning.current=true;
+    if(orderRunning.current||commandInFlight.current||durableWriteInFlight.current||!alive.current)return;orderRunning.current=true;
     try{while(orderQueue.current.length&&alive.current){const command=orderQueue.current[0]!;let ok=false;try{ok=await runCommand(command,true);}catch{ok=false;}
       orderQueue.current.shift();if(!alive.current)break;
       if(!ok){orderQueue.current=orderQueue.current.filter(c=>c.scope!==command.scope);setOrderError("تعذر حفظ الترتيب. أُعيد هذا القسم لآخر ترتيب مؤكد؛ يمكنك المحاولة مجددًا.");}
@@ -4697,7 +4714,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
       setActionError("تعذر التحقق من نسخة موقع الحساب. حدّث بيانات نور ثم أعد المحاولة.");
       return false;
     }
-    if(fastQueue.current.length||orderQueue.current.length||commandInFlight.current){
+    if(fastQueue.current.length||orderQueue.current.length||commandInFlight.current||durableWriteInFlight.current){
       setActionError("انتظر اكتمال حفظ المهام والعادات قبل تغيير المنطقة الزمنية.");
       return false;
     }
@@ -4734,12 +4751,52 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
     if(attempt&&(!change.atomicOwner||change.atomicOwner!==ownerRef.current||!attempt.intent.requestId||!attempt.intent.requiresAtomic||!supportsR386AtomicSave())){
       setActionError("تعذر التحقق من صاحب إيصال الحفظ. لم يُرسل الطلب.");return false;
     }
-    return runCommand(attempt?.command??command,true,attempt?.intent,reply=>{
-      if(reply.kind!=="unavailable")delete change.atomicAttempt;
-    });
+    if(!isNoorDurableOutboxCommand(attempt?.command)){
+      // Sensitive and non-allow-listed commands deliberately stay on their
+      // existing R386 path; they are never copied into the generic outbox.
+      return runCommand(attempt?.command??command,true,attempt?.intent,reply=>{
+        if(reply.kind!=="unavailable")delete change.atomicAttempt;
+      });
+    }
+    const durableOwner=ownerRef.current;
+    if(!attempt||!durableOwner){
+      setActionError("تعذر حفظ التغيير بأمان: لم تتوفر هوية المالك أو نية R386 ثابتة. لم يُرسل الطلب.");
+      return false;
+    }
+    const entryId=attempt.intent.requestId!;
+    durableWriteInFlight.current=true;
+    try{
+      try{
+        // Write-ahead durability: persist the exact immutable request before
+        // network dispatch. The request ID and body are never regenerated.
+        const durableEntry=validateNoorDurableOutboxEntry(durableOwner,attempt.intent,attempt.command,entryId);
+        await putNoorDurableOutboxEntry(durableEntry);
+        durableOutboxRevision.current++;
+        if(ownerRef.current===durableOwner)setDurableEntries(previous=>[...previous.filter(item=>item.entryId!==entryId),durableEntry].sort((a,b)=>a.createdAt.localeCompare(b.createdAt)));
+        if(ownerRef.current!==durableOwner)return false;
+      }catch{
+        setActionError("تعذر حفظ التغيير محليًا بشكل آمن. لم نرسله إلى الخادم؛ تحقق من مساحة التخزين ثم أعد المحاولة.");
+        return false;
+      }
+      const ok=await runCommand(attempt.command,true,attempt.intent,reply=>{
+        if(reply.kind!=="unavailable")delete change.atomicAttempt;
+      });
+      if(ok){
+        try{
+          await deleteNoorDurableOutboxEntry(durableOwner,entryId);
+          durableOutboxRevision.current++;
+          if(ownerRef.current===durableOwner)setDurableEntries(previous=>previous.filter(item=>item.entryId!==entryId));
+        }
+        catch{setActionError("تم تأكيد الحفظ على الخادم، لكن تعذر تنظيف سجل الحفظ المحلي. لا تنشئ تغييرًا جديدًا بدلًا منه.");}
+      }
+      return ok;
+    }finally{
+      durableWriteInFlight.current=false;
+      if(resumeDeferred.current)queueMicrotask(()=>resumeKick.current(true));
+    }
   };
   const drainFast=async()=>{
-    if(fastRunning.current||commandInFlight.current||!alive.current)return;fastRunning.current=true;
+    if(fastRunning.current||commandInFlight.current||durableWriteInFlight.current||!alive.current)return;fastRunning.current=true;
     try{while(fastQueue.current.length&&alive.current){
       const change=fastQueue.current[0]!;let ok=false;
       try{
@@ -5018,7 +5075,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
   @keyframes np-r296-spin{to{transform:rotate(360deg)}}
   @media(prefers-reduced-motion:reduce){.np-page .np-refresh-spin-r296{animation:none}}
   @media(max-width:700px){.np-page .np-cc-header{flex-wrap:wrap}.np-page .np-cc-header .np-cc-header-logo{width:48px;height:48px;flex-basis:48px}.np-page .np-cc-header-actions{width:100%;justify-content:flex-start}.np-page .np-topbar .np-top-actions{gap:5px}.np-page .np-topbar .np-refresh-icon-r296{width:38px;height:38px}}
-  `}</style><section className={`np-page${!result ? " np-page-entry-loading" : result.kind === "success" ? " np-page-entry-ready" : ""}`} data-appearance={appearance} data-design-version="r62-visible-layout-fix" dir="rtl"><div className="np-wrap"><div className="np-save-notices" data-save-feedback="classic-achievement-r95">{directReceipt?<div className="np-failed-save" role="alert" data-testid="noor-direct-receipt"><span>لم يتأكد حفظ الطلب السابق. أعد المحاولة للتحقق من النتيجة دون تكرار العملية.</span><button type="button" disabled={directRetrying} onClick={()=>{void retryDirectSave();}}>إعادة محاولة الطلب</button><button type="button" disabled={directRetrying} onClick={()=>{if(!commandInFlight.current&&window.confirm("قد يكون الطلب قد حُفظ بالفعل. هل تريد تجاهل الطلب غير المؤكد؟"))rememberDirectReceipt(null);}}>تجاهل الطلب غير المؤكد</button></div>:null}{orderError?<p className="np-failed-save" role="alert">{orderError}</p>:null}{failedChanges.map((change,i)=><div className="np-failed-save" role="alert" key={fastFailureKey(change)}><span>لم يتأكد الحفظ: {change.title}. تم إرجاع العرض لآخر بيانات مؤكدة.</span>{change.completionPredecessor&&change.command.type==="set-execution-completed"?<p data-testid="n3-latest-choice">آخر اختيار: {change.command.completed?"إتمام":"إلغاء الإتمام"}</p>:null}{change.command.type==='edit-activity-note'||change.command.type==='edit-task-general-note'||change.command.type==='edit-task-session-note'?<p>{change.command.note??'حذف الملاحظة'}</p>:null}{change.command.type==='record-activity'||change.command.type==='record-historical-progress'||change.command.type==='record-task-session-progress'||change.command.type==='recover-task-session-r331'?<p>{change.command.note}{change.command.amount>0?` · الكمية: ${change.command.amount}`:''}</p>:null}<button type="button" disabled={fastChanges.some(c=>fastFailureKey(c)===fastFailureKey(change))} onClick={()=>{if(change.completionPredecessor){retryFailedCompletion(change);return;}setFailedChanges(previous=>previous.filter((_,j)=>j!==i));void Promise.resolve(change.atomicAttempt||change.command.type==="adjust-beverage-serving"?queueChange(change):fastCommand(change.command,change.beforeSave)).then(ok=>{if(!ok)setFailedChanges(previous=>previous.some(item=>fastFailureKey(item)===fastFailureKey(change))?previous:[...previous,change]);});}}>إعادة المحاولة</button><button type="button" onClick={()=>setFailedChanges(previous=>previous.filter((_,j)=>j!==i))}>تجاهل التغيير غير المحفوظ</button></div>)}</div>{content}</div>{result?.kind==="success"&&view?<nav className="np-r323-bottom-nav np-r324-bottom-nav" data-testid="r324-persistent-navigation" aria-label="التنقل الرئيسي">{([["home","الرئيسية"],["habits","العادات"],["plus","إضافة سريعة"],["tasks","المهام"],["grid","الأدوات"]] as const).map(([target,label])=><button key={target} type="button" data-testid={`r324-nav-${target}`} aria-label={target==="grid"?"فتح مركز التحكم":undefined} aria-current={(quickAddOpen?"plus":controlOpen?(navSection):navSection==="habits"||navSection==="tasks"?navSection:"home")===target?"page":undefined} className={target==="plus"?"np-r323-nav-add":undefined} disabled={busy||logoutPending} onClick={()=>navigateR324(target)}><NoorR323Icon name={target==="habits"?"leaf":target==="tasks"?"check":target}/><span>{label}</span></button>)}</nav>:null}{quickAddOpen&&view?<QuickAddDialog busy={busy} appearance={appearance} categories={workspace?.categories??COMMON_CATEGORIES}
+  `}</style><section className={`np-page${!result ? " np-page-entry-loading" : result.kind === "success" ? " np-page-entry-ready" : ""}`} data-appearance={appearance} data-design-version="r62-visible-layout-fix" dir="rtl"><div className="np-wrap"><div className="np-save-notices" data-save-feedback="classic-achievement-r95">{durableEntries.length>0?<div className="np-failed-save" role="alert" data-testid="r410-durable-recovery-review"><strong>توجد تغييرات محفوظة محليًا ولم يتأكد إقرار الخادم بها ({durableEntries.length}).</strong><p>لم تُعَد هذه التغييرات تلقائيًا. لا تكررها من الواجهة حتى تتأكد من حالتها؛ ستظل مشفرة على هذا الجهاز وتحت حسابها الأصلي.</p>{durableEntries.map(entry=>{let type="طلب محفوظ";try{const body=JSON.parse(entry.body) as {type?:unknown};if(typeof body.type==="string")type=body.type;}catch{}return <p key={entry.entryId}><strong>{type}</strong> · {new Date(entry.createdAt).toLocaleString("ar-SA")}</p>;})}</div>:null}{directReceipt?<div className="np-failed-save" role="alert" data-testid="noor-direct-receipt"><span>لم يتأكد حفظ الطلب السابق. أعد المحاولة للتحقق من النتيجة دون تكرار العملية.</span><button type="button" disabled={directRetrying} onClick={()=>{void retryDirectSave();}}>إعادة محاولة الطلب</button><button type="button" disabled={directRetrying} onClick={()=>{if(!commandInFlight.current&&!durableWriteInFlight.current&&window.confirm("قد يكون الطلب قد حُفظ بالفعل. هل تريد تجاهل الطلب غير المؤكد؟"))rememberDirectReceipt(null);}}>تجاهل الطلب غير المؤكد</button></div>:null}{orderError?<p className="np-failed-save" role="alert">{orderError}</p>:null}{failedChanges.map((change,i)=><div className="np-failed-save" role="alert" key={fastFailureKey(change)}><span>لم يتأكد الحفظ: {change.title}. تم إرجاع العرض لآخر بيانات مؤكدة.</span>{change.completionPredecessor&&change.command.type==="set-execution-completed"?<p data-testid="n3-latest-choice">آخر اختيار: {change.command.completed?"إتمام":"إلغاء الإتمام"}</p>:null}{change.command.type==='edit-activity-note'||change.command.type==='edit-task-general-note'||change.command.type==='edit-task-session-note'?<p>{change.command.note??'حذف الملاحظة'}</p>:null}{change.command.type==='record-activity'||change.command.type==='record-historical-progress'||change.command.type==='record-task-session-progress'||change.command.type==='recover-task-session-r331'?<p>{change.command.note}{change.command.amount>0?` · الكمية: ${change.command.amount}`:''}</p>:null}<button type="button" disabled={fastChanges.some(c=>fastFailureKey(c)===fastFailureKey(change))} onClick={()=>{if(change.completionPredecessor){retryFailedCompletion(change);return;}setFailedChanges(previous=>previous.filter((_,j)=>j!==i));void Promise.resolve(change.atomicAttempt||change.command.type==="adjust-beverage-serving"?queueChange(change):fastCommand(change.command,change.beforeSave)).then(ok=>{if(!ok)setFailedChanges(previous=>previous.some(item=>fastFailureKey(item)===fastFailureKey(change))?previous:[...previous,change]);});}}>إعادة المحاولة</button><button type="button" onClick={()=>setFailedChanges(previous=>previous.filter((_,j)=>j!==i))}>تجاهل التغيير غير المحفوظ</button></div>)}</div>{content}</div>{result?.kind==="success"&&view?<nav className="np-r323-bottom-nav np-r324-bottom-nav" data-testid="r324-persistent-navigation" aria-label="التنقل الرئيسي">{([["home","الرئيسية"],["habits","العادات"],["plus","إضافة سريعة"],["tasks","المهام"],["grid","الأدوات"]] as const).map(([target,label])=><button key={target} type="button" data-testid={`r324-nav-${target}`} aria-label={target==="grid"?"فتح مركز التحكم":undefined} aria-current={(quickAddOpen?"plus":controlOpen?(navSection):navSection==="habits"||navSection==="tasks"?navSection:"home")===target?"page":undefined} className={target==="plus"?"np-r323-nav-add":undefined} disabled={busy||logoutPending} onClick={()=>navigateR324(target)}><NoorR323Icon name={target==="habits"?"leaf":target==="tasks"?"check":target}/><span>{label}</span></button>)}</nav>:null}{quickAddOpen&&view?<QuickAddDialog busy={busy} appearance={appearance} categories={workspace?.categories??COMMON_CATEGORIES}
   date={civilLocalDate(nowMs,view.timeZone)} onSave={fastCommand} onClose={()=>setQuickAddOpen(false)}/>:null}</section></>;
 }
 
