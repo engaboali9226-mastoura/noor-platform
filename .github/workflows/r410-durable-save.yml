@@ -1,0 +1,25 @@
+name: R410 durable save browser tests
+on:
+  pull_request:
+    paths:
+      - 'apps/web/src/noor-personal-application-view.tsx'
+      - 'apps/web/src/noor-personal-durable-outbox-r410.ts'
+      - 'apps/web/tests/noor-personal-application-view.spec.ts'
+      - 'apps/web/tests/noor-personal-durable-outbox-r410.spec.ts'
+      - '.github/workflows/r410-durable-save.yml'
+permissions:
+  contents: read
+jobs:
+  durable-save:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install locked dependencies
+        run: npm ci
+      - name: Run complete web test suite
+        run: npm --workspace apps/web run test
