@@ -97,9 +97,11 @@ Promise<void> {
     const privilegedConfiguration =
       readNoorProductionRuntimeConfigurationFromEnvironment();
 
-    // @ts-ignore -- this server-only MJS composition is shipped in the repository.
+    const hostedCompositionModulePath =
+      "../../../tools/data-foundation/r386/r386-hosted-composition.mjs";
+
     const { createR386HostedComposition } =
-      await import("../../../tools/data-foundation/r386/r386-hosted-composition.mjs");
+      await import(hostedCompositionModulePath);
 
     r386Composition =
       await createR386HostedComposition(process.env);
