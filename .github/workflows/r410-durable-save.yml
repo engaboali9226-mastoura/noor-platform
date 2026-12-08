@@ -3,6 +3,7 @@
 # The N3 atomic fixture also serves valid today/workspace capability responses.
 # Verify that acknowledged R386 outbox entries disappear from the mounted recovery review.
 # Trace owner fencing when the acknowledged outbox record is removed.
+# Guard initial outbox hydration against stale reads racing local writes and acknowledgements.
 name: R410 durable save browser tests
 on:
   pull_request:
