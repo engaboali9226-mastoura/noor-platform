@@ -6,6 +6,9 @@ on:
       - 'apps/web/src/noor-personal-durable-outbox-r410.ts'
       - 'apps/web/tests/noor-personal-application-view.spec.ts'
       - 'apps/web/tests/noor-personal-durable-outbox-r410.spec.ts'
+      - 'apps/web/tests/noor-r296-compact-reconnect.spec.ts'
+      - 'apps/web/package.json'
+      - 'package-lock.json'
       - '.github/workflows/r410-durable-save.yml'
 permissions:
   contents: read
