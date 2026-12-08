@@ -1299,3 +1299,38 @@ test("R288 measured task appears in recovery and receives partial due-date credi
   await act(async()=>respond(new Response(null,{status:503})));assert.equal(t.container.querySelector(`[data-week-date="${date}"]`)?.getAttribute("data-week-rate"),"0");assert.equal(tile.querySelector("strong")?.textContent,"1");
  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
 });
+
+test("R410 queues five distinct habit completions and commits each one in order",async()=>{
+ const t=installDom(),root=createRoot(t.container);
+ const extra=Array.from({length:4},(_,i)=>({...today.today.habits[0]!,id:`e${i+3}`,definitionId:`d${i+3}`,title:`عادة متعددة ${i+1}`}));
+ const habits=[...today.today.habits,...extra];
+ const definitions=[...workspace.workspace.definitions,...extra.map((item)=>({...workspace.workspace.definitions[1]!,id:item.definitionId,title:item.title}))];
+ const data={...today,today:{...today.today,habits}};
+ const w={...workspace,workspace:{...workspace.workspace,definitions}};
+ const requests:{command:any;resolve:(r:Response)=>void}[]=[];
+ Object.defineProperty(globalThis,"fetch",{configurable:true,writable:true,value:async(url:unknown,init?:RequestInit)=>{
+  if(String(url).includes("/command"))return new Promise<Response>(resolve=>requests.push({command:JSON.parse(String(init?.body)),resolve}));
+  return new Response("{}",{status:503});
+ }});
+ const checkbox=(title:string)=>t.container.querySelector<HTMLInputElement>(`[aria-label="إتمام عادة ${title} اليوم"]`)!;
+ const reply=(completed:string[])=>new Response(JSON.stringify({
+  workspace:w.workspace,
+  executions:[...data.today.tasks,...habits.map(item=>({...item,status:completed.includes(item.id)?"Completed":"Pending"}))],
+  personalDayId:"day",materializationRequired:false,
+ }),{status:200});
+ try{
+  await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:data,initialWorkspace:w})));
+  await act(async()=>{for(const item of habits)checkbox(item.title).click();});
+  assert.equal(requests.length,1,"the queue must serialize requests instead of dropping later user actions");
+  assert.equal(habits.filter(item=>checkbox(item.title).checked).length,habits.length,"all five choices should remain optimistically visible");
+  const completed:string[]=[];
+  for(let index=0;index<habits.length;index++){
+   completed.push(habits[index]!.id);
+   await act(async()=>requests[index]!.resolve(reply(completed)));
+   if(index+1<habits.length)assert.equal(requests.length,index+2,"the next queued completion should dispatch after the prior acknowledgement");
+  }
+  assert.equal(requests.length,habits.length);
+  assert.equal(habits.filter(item=>checkbox(item.title).checked).length,habits.length);
+  assert.equal(t.container.querySelector(".np-failed-save"),null);
+ }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
+});
