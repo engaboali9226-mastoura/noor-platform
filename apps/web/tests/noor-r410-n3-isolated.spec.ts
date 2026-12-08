@@ -42,7 +42,7 @@ test("R410 isolated N3 latest cancel survives failed predecessor (atomic)",{time
   act(()=>checkbox().click());
   await waitForCondition(()=>requests.length===1,"atomic write should dispatch after IndexedDB commit");
   assert.equal(checkbox().checked,false);assert.equal(requests.length,1);
-  await act(async()=>requests[0]!.resolve(new Response('{}',{status:503})));
+  act(()=>requests[0]!.resolve(new Response('{}',{status:503})));await waitForCondition(()=>!!t.container.querySelector('.np-failed-save'),"uncertain save should render review state");
   assert.equal(requests.length,1,'do not automatically dispatch after an ambiguous save');
   assert.match(t.container.querySelector('[data-testid="n3-latest-choice"]')?.textContent??'',/إلغاء الإتمام/);
   act(()=>retry().click());
@@ -51,11 +51,11 @@ test("R410 isolated N3 latest cancel survives failed predecessor (atomic)",{time
   assert.ok(requests[0]!.id);assert.equal(requests[1]!.id,requests[0]!.id);
   assert.deepEqual(requests[1]!.command,requests[0]!.command);
   assert.equal(checkbox().checked,false,'old receipt must not flash checked');
-  await act(async()=>requests[1]!.resolve(reply(true)));
+  act(()=>requests[1]!.resolve(reply(true)));await waitForCondition(()=>!t.container.querySelector('.np-failed-save')&&check().checked,"confirmed retry should clear recovery state");
   await waitForCondition(()=>requests.length===3,"newer absolute choice should dispatch after its own durable write");
   assert.equal(requests.length,3);assert.notEqual(requests[2]!.id,requests[0]!.id);
   assert.equal(requests.at(-1)!.command.completed,false);
-  await act(async()=>requests.at(-1)!.resolve(reply(false)));
+  act(()=>requests.at(-1)!.resolve(reply(false)));await waitForCondition(()=>!t.container.querySelector('.np-failed-save')&&!checkbox().checked,"latest cancel should settle after acknowledgement");
   assert.equal(checkbox().checked,false);assert.equal(t.container.querySelector('.np-failed-save'),null);
  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
 });
@@ -75,14 +75,14 @@ test("N3 new choice after lone uncertain atomic completion retains original rece
   await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:today,initialWorkspace:workspace})));
   act(()=>check().click());
   await waitForCondition(()=>requests.length===1,"first atomic completion should dispatch after local persistence");
-  await act(async()=>requests[0]!.resolve(new Response('{}',{status:503})));
+  act(()=>requests[0]!.resolve(new Response('{}',{status:503})));await waitForCondition(()=>!!t.container.querySelector('.np-failed-save'),"uncertain save should render review state");
   assert.equal(check().checked,false);assert.ok(requests[0]!.id);
   act(()=>check().click());assert.equal(requests.length,1);
   assert.match(t.container.querySelector('[data-testid="n3-latest-choice"]')?.textContent??'',/إتمام/);
   act(()=>[...t.container.querySelectorAll<HTMLButtonElement>('.np-failed-save button')].find(b=>b.textContent==='إعادة المحاولة')!.click());
   await waitForCondition(()=>requests.length===2,"atomic retry should dispatch after local persistence");
   assert.equal(requests.length,2);assert.equal(requests[1]!.id,requests[0]!.id);assert.deepEqual(requests[1]!.command,requests[0]!.command);
-  await act(async()=>requests[1]!.resolve(reply(true)));
+  act(()=>requests[1]!.resolve(reply(true)));await waitForCondition(()=>!t.container.querySelector('.np-failed-save')&&check().checked,"confirmed retry should clear recovery state");
   // The latest absolute value is already satisfied by the confirmed receipt.
   assert.equal(requests.length,2,'same intended value does not need a second write');
   assert.equal(check().checked,true);assert.equal(t.container.querySelector('.np-failed-save'),null);
@@ -107,7 +107,7 @@ test("N3 uncertain prayer receipt cannot be replaced by another choice",async()=
   await act(async()=>choice().click());await click('جماعة بعد وقتها بعذر');await click('حفظ الأداء');
   await waitForCondition(()=>requests.length===1,"prayer command should dispatch after local persistence");
   assert.equal(requests.length,1);assert.ok(requests[0]!.id);
-  await act(async()=>requests[0]!.resolve(new Response('{}',{status:503})));
+  act(()=>requests[0]!.resolve(new Response('{}',{status:503})));await waitForCondition(()=>!!t.container.querySelector('.np-failed-save'),"uncertain save should render review state");
   await act(async()=>choice().click());await click('جماعة بعد وقتها بغير عذر');await click('حفظ الأداء');
   assert.equal(requests.length,1);assert.ok(t.container.querySelector('.np-failed-save'));
   await act(async()=>document.querySelector<HTMLButtonElement>('[aria-label="إغلاق تسجيل الصلاة"]')!.click());
@@ -115,7 +115,7 @@ test("N3 uncertain prayer receipt cannot be replaced by another choice",async()=
   await waitForCondition(()=>requests.length===2,"prayer retry should dispatch after local persistence");
   assert.equal(requests.length,2);assert.equal(requests[1]!.id,requests[0]!.id);assert.deepEqual(requests[1]!.command,requests[0]!.command);
   const confirmed={...input.workspace,prayerHistoryR331:[{date:requests[0]!.command.localDate,records:[{key:'fajr',mode:'group',timing:'late',lateGroupExcuse:'excused',recordedAt:new Date().toISOString()}]}]};
-  await act(async()=>requests[1]!.resolve(new Response(JSON.stringify({workspace:confirmed,executions:[...initialResult.today.tasks,...initialResult.today.habits.map(e=>({...e,status:'Completed'}))],personalDayId:'day',materializationRequired:false}),{status:200,headers})));
+  act(()=>requests[1]!.resolve(new Response(JSON.stringify({workspace:confirmed,executions:[...initialResult.today.tasks,...initialResult.today.habits.map(e=>({...e,status:'Completed'}))],personalDayId:'day',materializationRequired:false}),{status:200,headers})));await waitForCondition(()=>!t.container.querySelector('.np-failed-save'),"confirmed prayer receipt should clear recovery state");
   assert.equal(t.container.querySelector('.np-failed-save'),null);
  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
 });
