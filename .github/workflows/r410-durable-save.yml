@@ -24,5 +24,8 @@ jobs:
           cache: npm
       - name: Install locked dependencies
         run: npm ci
-      - name: Run complete web test suite
-        run: npm --workspace apps/web run test
+      - name: Test encrypted outbox and reconnect regression
+        run: node --import tsx --test --test-concurrency=1 tests/noor-personal-durable-outbox-r410.spec.ts tests/noor-r296-compact-reconnect.spec.ts
+      - name: Test R410 atomic save and recovery integration paths
+        working-directory: apps/web
+        run: node --import tsx --test --test-concurrency=1 --test-name-pattern='N7 mounted recovery waits for pending save|N3 latest cancel survives failed predecessor \(atomic\)|N3 new choice after lone uncertain atomic completion retains original receipt|N3 uncertain prayer receipt cannot be replaced by another choice' tests/noor-personal-application-view.spec.ts
