@@ -1010,7 +1010,7 @@ test("N7 mounted recovery waits for pending save",async()=>{
 
 // N3: an older failure must not silently erase a more recent absolute completion.
 for(const atomic of [false,true])test(`N3 latest cancel survives failed predecessor (${atomic?"atomic":"legacy"})`,async()=>{
- const t=installDom(),root=createRoot(t.container);
+ const t=installDom(atomic?{indexedDB:true}:{}),root=createRoot(t.container);
  const requests:{command:any;id:string|null;resolve:(r:Response)=>void}[]=[];
  const checkbox=()=>t.container.querySelector<HTMLInputElement>('[aria-label="إتمام عادة المشي اليوم"]')!;
  const retry=()=>[...t.container.querySelectorAll<HTMLButtonElement>('.np-failed-save button')].find(b=>b.textContent==='إعادة المحاولة')!;
@@ -1152,7 +1152,7 @@ test("N5 seven prayer choices and explicit late group excuse",async()=>{
 });
 
 test("N3 new choice after lone uncertain atomic completion retains original receipt",async()=>{
- const t=installDom(),root=createRoot(t.container),requests:{command:any;id:string|null;resolve:(r:Response)=>void}[]=[];
+ const t=installDom({indexedDB:true}),root=createRoot(t.container),requests:{command:any;id:string|null;resolve:(r:Response)=>void}[]=[];
  const headers={"content-type":"application/json","X-Noor-Atomic-Save":"r386"};
  const check=()=>t.container.querySelector<HTMLInputElement>('[aria-label="إتمام عادة المشي اليوم"]')!;
  const reply=(completed:boolean)=>new Response(JSON.stringify({workspace:workspace.workspace,executions:[...today.today.tasks,...today.today.habits.map(e=>({...e,status:completed?'Completed':'Pending'}))],personalDayId:'day',materializationRequired:false}),{status:200,headers});
@@ -1199,7 +1199,7 @@ test("N2 direct location save warns before leaving until request settles",async(
  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
 });
 test("N3 uncertain prayer receipt cannot be replaced by another choice",async()=>{
- const t=installDom(),root=createRoot(t.container),requests:{command:any;id:string|null;resolve:(r:Response)=>void}[]=[];
+ const t=installDom({indexedDB:true}),root=createRoot(t.container),requests:{command:any;id:string|null;resolve:(r:Response)=>void}[]=[];
  const input={...workspace,workspace:{...workspace.workspace,definitions:[workspace.workspace.definitions[0]!,{...workspace.workspace.definitions[1]!,title:"صلاة الفجر"}]}};
  const initialResult={...today,today:{...today.today,islamicContext:{...today.today.islamicContext,prayerTimes:{...today.today.islamicContext.prayerTimes,fajr:new Date(Date.now()-60_000).toISOString()}}}};
  const headers={"content-type":"application/json","X-Noor-Atomic-Save":"r386"};
