@@ -20,6 +20,6 @@ test("R386 hosted composition rejects unknown release flag values", async () => 
 test("R386 hosted composition fails closed when enabled without its protected credentials", async () => {
   await assert.rejects(
     createR386HostedComposition({ NOOR_R386_RUNTIME: "enabled" }),
-    /R386_HOSTED_STARTUP_DENIED/,
+    /R386_HOSTED_CONFIGURATION_DENIED/,
   );
 });
