@@ -1230,6 +1230,7 @@ test("N3 uncertain prayer receipt cannot be replaced by another choice",async()=
   assert.equal(requests.length,2);assert.equal(requests[1]!.id,requests[0]!.id);assert.deepEqual(requests[1]!.command,requests[0]!.command);
   const confirmed={...input.workspace,prayerHistoryR331:[{date:requests[0]!.command.localDate,records:[{key:'fajr',mode:'group',timing:'late',lateGroupExcuse:'excused',recordedAt:new Date().toISOString()}]}]};
   await act(async()=>requests[1]!.resolve(new Response(JSON.stringify({workspace:confirmed,executions:[...initialResult.today.tasks,...initialResult.today.habits.map(e=>({...e,status:'Completed'}))],personalDayId:'day',materializationRequired:false}),{status:200,headers})));
+  await waitForCondition(()=>t.container.querySelector('[data-testid="r410-durable-recovery-review"]')===null,"confirmed prayer receipt should clear the durable recovery review");
   assert.equal(t.container.querySelector('.np-failed-save'),null);
  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
 });
