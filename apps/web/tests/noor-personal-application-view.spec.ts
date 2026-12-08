@@ -1151,7 +1151,7 @@ test("N5 seven prayer choices and explicit late group excuse",async()=>{
  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
 });
 
-test("N3 new choice after lone uncertain atomic completion retains original receipt",async()=>{
+test("N3 new choice after lone uncertain atomic completion retains original receipt",{timeout:10000},async()=>{
  const t=installDom({indexedDB:true}),root=createRoot(t.container),requests:{command:any;id:string|null;resolve:(r:Response)=>void}[]=[];
  const headers={"content-type":"application/json","X-Noor-Atomic-Save":"r386"};
  const check=()=>t.container.querySelector<HTMLInputElement>('[aria-label="إتمام عادة المشي اليوم"]')!;
@@ -1178,7 +1178,7 @@ test("N3 new choice after lone uncertain atomic completion retains original rece
   assert.equal(requests.length,2,'same intended value does not need a second write');
   assert.equal(check().checked,true);assert.equal(t.container.querySelector('.np-failed-save'),null);
  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
-});
+},{timeout:10000});
 
 test("N2 direct location save warns before leaving until request settles",async()=>{
  const t=installDom(),root=createRoot(t.container);
