@@ -17,7 +17,7 @@ import type {NoorBeveragePlanR294,NoorCountdownPlanR301} from "./noor-personal-t
 import {UpcomingCountdownR301} from "./noor-upcoming-countdown-r301.js";
 import {appointmentInstantR324,remainingAppointment,religiousEventsR324} from "./noor-upcoming-events-r324.js";
 import {createResumeRecovery} from "./noor-resume-retry.js";
-import { validateNoorDurableOutboxEntry, putNoorDurableOutboxEntry, listNoorDurableOutboxEntries, deleteNoorDurableOutboxEntry, type NoorDurableOutboxEntry } from "./noor-personal-durable-outbox-r410.js";
+import { isNoorDurableOutboxCommand, validateNoorDurableOutboxEntry, putNoorDurableOutboxEntry, listNoorDurableOutboxEntries, deleteNoorDurableOutboxEntry, type NoorDurableOutboxEntry } from "./noor-personal-durable-outbox-r410.js";
 import {shouldRefreshNoorOnResume} from "./noor-resume-sync-r259.js";
 import {revokeNoorBrowserSessionR269} from "./noor-session-logout-client-r269.js";
 import type {NoorTaskSessionDraft} from "./noor-personal-today-client.js";
@@ -4746,6 +4746,13 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
     const attempt=change.atomicAttempt;
     if(attempt&&(!change.atomicOwner||change.atomicOwner!==ownerRef.current||!attempt.intent.requestId||!attempt.intent.requiresAtomic||!supportsR386AtomicSave())){
       setActionError("تعذر التحقق من صاحب إيصال الحفظ. لم يُرسل الطلب.");return false;
+    }
+    if(!isNoorDurableOutboxCommand(attempt?.command)){
+      // Sensitive and non-allow-listed commands deliberately stay on their
+      // existing R386 path; they are never copied into the generic outbox.
+      return runCommand(attempt?.command??command,true,attempt?.intent,reply=>{
+        if(reply.kind!=="unavailable")delete change.atomicAttempt;
+      });
     }
     const durableOwner=ownerRef.current;
     if(!attempt||!durableOwner){
