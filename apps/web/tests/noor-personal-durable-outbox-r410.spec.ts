@@ -73,6 +73,7 @@ test("R410 application path persists the exact atomic intent before network disp
   assert.ok(persist >= 0 && send > persist, "durable write must complete before network dispatch");
   assert.ok(acknowledge > send && cleanup > acknowledge, "local entry may be removed only after acknowledged success");
   assert.match(dispatch, /ownerRef\.current!==durableOwner/u, "owner switch must fence the dispatch");
+  assert.match(dispatch, /!isNoorDurableOutboxCommand\(attempt\?\.command\)/u, "sensitive and non-allow-listed commands must bypass generic outbox persistence");
 });
 
 test("R410 startup recovery lists entries for the authenticated owner without auto-replaying", () => {
