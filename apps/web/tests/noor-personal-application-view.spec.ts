@@ -343,6 +343,7 @@ test("R367 quick add changes form inside one centered overlay",async()=>{
  const t=installDom(),root=createRoot(t.container);
  try{
   await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:today,initialWorkspace:workspace})));
+  if(atomic)console.log("N3 atomic stage 3: mounted");
   await act(async()=>t.container.querySelector<HTMLButtonElement>('[data-testid="r324-nav-plus"]')!.click());
   const dialog=document.querySelector<HTMLElement>(".np-r324-quick-sheet")!;
   assert.deepEqual([...dialog.querySelectorAll(":scope > button")].map(button=>button.textContent),["إضافة مهمة","إضافة عادة","إضافة موعد"]);
@@ -1022,28 +1023,37 @@ for(const atomic of [false,true])test(`N3 latest cancel survives failed predeces
    return new Response('{}',{status:503});
  };
  try{
+  if(atomic)console.log("N3 atomic stage 1: before today fetch");
   if(atomic)await fetchNoorPersonalToday();
+  if(atomic)console.log("N3 atomic stage 2: today fetched");
   await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:today,initialWorkspace:workspace})));
   await act(async()=>checkbox().click());
   await act(async()=>checkbox().click());
   await act(async()=>waitForCondition(()=>requests.length===1,"atomic write should dispatch after IndexedDB commit"));
+  if(atomic)console.log("N3 atomic stage 4: first dispatch");
   assert.equal(checkbox().checked,false);assert.equal(requests.length,1);
   await act(async()=>requests[0]!.resolve(new Response('{}',{status:503})));
+  if(atomic)console.log("N3 atomic stage 5: first response");
   assert.equal(requests.length,1,'do not automatically dispatch after an ambiguous save');
   assert.match(t.container.querySelector('[data-testid="n3-latest-choice"]')?.textContent??'',/إلغاء الإتمام/);
   await act(async()=>retry().click());
+  if(atomic)console.log("N3 atomic stage 6: retry clicked");
   await act(async()=>waitForCondition(()=>requests.length===2,"retry should dispatch after the same intent is persisted"));
+  if(atomic)console.log("N3 atomic stage 7: retry dispatched");
   assert.equal(requests.length,2);
   if(atomic){
     assert.ok(requests[0]!.id);assert.equal(requests[1]!.id,requests[0]!.id);
     assert.deepEqual(requests[1]!.command,requests[0]!.command);
     assert.equal(checkbox().checked,false,'old receipt must not flash checked');
     await act(async()=>requests[1]!.resolve(reply(true)));
+    console.log("N3 atomic stage 8: retry response");
     await act(async()=>waitForCondition(()=>requests.length===3,"newer absolute choice should dispatch after its own durable write"));
+    console.log("N3 atomic stage 9: newer choice dispatched");
     assert.equal(requests.length,3);assert.notEqual(requests[2]!.id,requests[0]!.id);
   }
   assert.equal(requests.at(-1)!.command.completed,false);
   await act(async()=>requests.at(-1)!.resolve(reply(false)));
+  if(atomic)console.log("N3 atomic stage 10: final response");
   assert.equal(checkbox().checked,false);assert.equal(t.container.querySelector('.np-failed-save'),null);
  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
 });
