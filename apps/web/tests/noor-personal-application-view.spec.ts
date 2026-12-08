@@ -47,6 +47,11 @@ function installDom(){
     },
   };
 }
+async function waitForCondition(predicate:()=>boolean,label:string,timeoutMs=3000){
+  const deadline=Date.now()+timeoutMs;
+  while(!predicate()&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,5));
+  assert.ok(predicate(),label);
+}
 
 test("new task form saves a dated session per selected day and a separate topic",async()=>{
   const t=installDom(),root=createRoot(t.container);
@@ -983,16 +988,17 @@ test("N7 mounted retry on online keeps Personal and coalesces focus",async()=>{
  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
 });
 test("N7 mounted recovery waits for pending save",async()=>{
- const t=installDom(),root=createRoot(t.container);let reads=0;let rejectSave:(r:Response)=>void=()=>{};
+ const t=installDom(),root=createRoot(t.container);let reads=0,commandStarted=false;let rejectSave:(r:Response)=>void=()=>{};
  Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>"visible"});
  const body={...today.today,workspace:workspace.workspace};
  const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status,headers:{"content-type":"application/json","X-Noor-Atomic-Save":"r386"}});
- globalThis.fetch=async(url)=>{const path=String(url);if(path==="/api/noor/personal/today"){reads++;return json(body);}if(path.includes("/command"))return new Promise<Response>(r=>{rejectSave=r;});return json({current:{temperature_2m:29}});};
+ globalThis.fetch=async(url)=>{const path=String(url);if(path==="/api/noor/personal/today"){reads++;return json(body);}if(path.includes("/command")){commandStarted=true;return new Promise<Response>(r=>{rejectSave=r;});}return json({current:{temperature_2m:29}});};
  try{
   await fetchNoorPersonalToday();
   await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:today,initialWorkspace:workspace})));
   await act(async()=>t.container.querySelector<HTMLInputElement>('input[aria-label="إتمام عادة المشي اليوم"]')!.click());
   await act(async()=>t.dom.window.dispatchEvent(new t.dom.window.Event("online")));
+  await act(async()=>waitForCondition(()=>commandStarted,"write-ahead save should reach the pending network request"));
   assert.equal(reads,1);
   await act(async()=>rejectSave(json({},503)));
   assert.equal(reads,2);
@@ -1018,11 +1024,13 @@ for(const atomic of [false,true])test(`N3 latest cancel survives failed predeces
   await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:today,initialWorkspace:workspace})));
   await act(async()=>checkbox().click());
   await act(async()=>checkbox().click());
+  await act(async()=>waitForCondition(()=>requests.length===1,"atomic write should dispatch after IndexedDB commit"));
   assert.equal(checkbox().checked,false);assert.equal(requests.length,1);
   await act(async()=>requests[0]!.resolve(new Response('{}',{status:503})));
   assert.equal(requests.length,1,'do not automatically dispatch after an ambiguous save');
   assert.match(t.container.querySelector('[data-testid="n3-latest-choice"]')?.textContent??'',/إلغاء الإتمام/);
   await act(async()=>retry().click());
+  await act(async()=>waitForCondition(()=>requests.length===2,"retry should dispatch after the same intent is persisted"));
   assert.equal(requests.length,2);
   if(atomic){
     assert.ok(requests[0]!.id);assert.equal(requests[1]!.id,requests[0]!.id);
@@ -1154,11 +1162,13 @@ test("N3 new choice after lone uncertain atomic completion retains original rece
   await fetchNoorPersonalToday();
   await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:today,initialWorkspace:workspace})));
   await act(async()=>check().click());
+  await act(async()=>waitForCondition(()=>requests.length===1,"first atomic completion should dispatch after local persistence"));
   await act(async()=>requests[0]!.resolve(new Response('{}',{status:503})));
   assert.equal(check().checked,false);assert.ok(requests[0]!.id);
   await act(async()=>check().click());assert.equal(requests.length,1);
   assert.match(t.container.querySelector('[data-testid="n3-latest-choice"]')?.textContent??'',/إتمام/);
   await act(async()=>[...t.container.querySelectorAll<HTMLButtonElement>('.np-failed-save button')].find(b=>b.textContent==='إعادة المحاولة')!.click());
+  await act(async()=>waitForCondition(()=>requests.length===2,"atomic retry should dispatch after local persistence"));
   assert.equal(requests.length,2);assert.equal(requests[1]!.id,requests[0]!.id);assert.deepEqual(requests[1]!.command,requests[0]!.command);
   await act(async()=>requests[1]!.resolve(reply(true)));
   // The latest absolute value is already satisfied by the confirmed receipt.
@@ -1201,6 +1211,7 @@ test("N3 uncertain prayer receipt cannot be replaced by another choice",async()=
   await fetchNoorPersonalToday();
   await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult,initialWorkspace:input})));
   await act(async()=>choice().click());await click('جماعة بعد وقتها بعذر');await click('حفظ الأداء');
+  await act(async()=>waitForCondition(()=>requests.length===1,"prayer command should dispatch after local persistence"));
   assert.equal(requests.length,1);assert.ok(requests[0]!.id);
   await act(async()=>requests[0]!.resolve(new Response('{}',{status:503})));
   await act(async()=>choice().click());await click('جماعة بعد وقتها بغير عذر');await click('حفظ الأداء');
