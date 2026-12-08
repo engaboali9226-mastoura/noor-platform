@@ -1178,6 +1178,7 @@ test("N3 new choice after lone uncertain atomic completion retains original rece
   await act(async()=>waitForCondition(()=>requests.length===2,"atomic retry should dispatch after local persistence"));
   assert.equal(requests.length,2);assert.equal(requests[1]!.id,requests[0]!.id);assert.deepEqual(requests[1]!.command,requests[0]!.command);
   await act(async()=>requests[1]!.resolve(reply(true)));
+  await waitForCondition(()=>t.container.querySelector('[data-testid="r410-durable-recovery-review"]')===null,"confirmed receipt should clear the durable recovery review");
   // The latest absolute value is already satisfied by the confirmed receipt.
   assert.equal(requests.length,2,'same intended value does not need a second write');
   assert.equal(check().checked,true);assert.equal(t.container.querySelector('.np-failed-save'),null);
