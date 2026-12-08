@@ -4162,16 +4162,18 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
   const resumeKick=useRef<(force?:boolean)=>void>(()=>{});
   const resumeDeferred=useRef(false);
   const ownerRef=useRef<string|null>(null);
+  const durableOutboxRevision=useRef(0);
   const durableOwnerId=result?.kind==="success"&&isRecord(result.today)&&isRecord(result.today.personalDay)&&typeof result.today.personalDay.userId==="string"?result.today.personalDay.userId:null;
   ownerRef.current=durableOwnerId;
   useEffect(()=>{
     let cancelled=false;
     const owner=durableOwnerId;
+    const revision=++durableOutboxRevision.current;
     if(!owner){setDurableEntries([]);return;}
     void listNoorDurableOutboxEntries(owner).then(entries=>{
-      if(!cancelled&&ownerRef.current===owner)setDurableEntries(entries);
+      if(!cancelled&&ownerRef.current===owner&&durableOutboxRevision.current===revision)setDurableEntries(entries);
     }).catch(()=>{
-      if(!cancelled)setActionError("تعذر قراءة سجل الحفظ المحلي المشفر. لم تُحذف أي تغييرات محفوظة محليًا.");
+      if(!cancelled)setActionError("تعذر قراءة سجل الحفظ المحلي المشفر. لا تُحذف أي تغييرات محفوظة محليًا.");
     });
     return()=>{cancelled=true;};
   },[durableOwnerId]);
@@ -4769,6 +4771,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
         // network dispatch. The request ID and body are never regenerated.
         const durableEntry=validateNoorDurableOutboxEntry(durableOwner,attempt.intent,attempt.command,entryId);
         await putNoorDurableOutboxEntry(durableEntry);
+        durableOutboxRevision.current++;
         if(ownerRef.current===durableOwner)setDurableEntries(previous=>[...previous.filter(item=>item.entryId!==entryId),durableEntry].sort((a,b)=>a.createdAt.localeCompare(b.createdAt)));
         if(ownerRef.current!==durableOwner)return false;
       }catch{
@@ -4781,9 +4784,8 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
       if(ok){
         try{
           await deleteNoorDurableOutboxEntry(durableOwner,entryId);
-          const ownerStillCurrent=ownerRef.current===durableOwner;
-          console.log("R410 durable cleanup state",{ownerStillCurrent,ownerPresent:ownerRef.current!==null});
-          if(ownerStillCurrent)setDurableEntries(previous=>previous.filter(item=>item.entryId!==entryId));
+          durableOutboxRevision.current++;
+          if(ownerRef.current===durableOwner)setDurableEntries(previous=>previous.filter(item=>item.entryId!==entryId));
         }
         catch{setActionError("تم تأكيد الحفظ على الخادم، لكن تعذر تنظيف سجل الحفظ المحلي. لا تنشئ تغييرًا جديدًا بدلًا منه.");}
       }
