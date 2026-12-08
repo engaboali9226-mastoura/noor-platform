@@ -1055,7 +1055,7 @@ for(const atomic of [false,true])test(`N3 latest cancel survives failed predeces
   await act(async()=>requests.at(-1)!.resolve(reply(false)));
   if(atomic)console.log("N3 atomic stage 10: final response");
   assert.equal(checkbox().checked,false);assert.equal(t.container.querySelector('.np-failed-save'),null);
- }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
+ }finally{if(atomic)console.log("N3 atomic cleanup 1: before unmount");await act(async()=>root.unmount());if(atomic)console.log("N3 atomic cleanup 2: after unmount");t.restore();if(atomic)console.log("N3 atomic cleanup 3: restored globals");t.dom.window.close();if(atomic)console.log("N3 atomic cleanup 4: closed DOM");}
 });
 test('N4 plain task completion remains interactive while saving',async()=>{
  const t=installDom(),root=createRoot(t.container),requests:{command:any;resolve:(r:Response)=>void}[]=[];
