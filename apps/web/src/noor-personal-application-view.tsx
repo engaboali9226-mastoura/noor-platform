@@ -4171,7 +4171,6 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
     const revision=++durableOutboxRevision.current;
     if(!owner){setDurableEntries([]);return;}
     void listNoorDurableOutboxEntries(owner).then(entries=>{
-      console.log("R410 outbox hydrate",{revision,currentRevision:durableOutboxRevision.current,entryCount:entries.length,ownerStillCurrent:ownerRef.current===owner,cancelled});
       if(!cancelled&&ownerRef.current===owner&&durableOutboxRevision.current===revision)setDurableEntries(entries);
     }).catch(()=>{
       if(!cancelled)setActionError("تعذر قراءة سجل الحفظ المحلي المشفر. لا تُحذف أي تغييرات محفوظة محليًا.");
@@ -4786,13 +4785,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
         try{
           await deleteNoorDurableOutboxEntry(durableOwner,entryId);
           durableOutboxRevision.current++;
-          const ownerStillCurrent=ownerRef.current===durableOwner;
-          console.log("R410 outbox delete",{ownerStillCurrent});
-          if(ownerStillCurrent)setDurableEntries(previous=>{
-            const remaining=previous.filter(item=>item.entryId!==entryId);
-            console.log("R410 outbox state filter",{before:previous.length,after:remaining.length});
-            return remaining;
-          });
+          if(ownerRef.current===durableOwner)setDurableEntries(previous=>previous.filter(item=>item.entryId!==entryId));
         }
         catch{setActionError("تم تأكيد الحفظ على الخادم، لكن تعذر تنظيف سجل الحفظ المحلي. لا تنشئ تغييرًا جديدًا بدلًا منه.");}
       }
