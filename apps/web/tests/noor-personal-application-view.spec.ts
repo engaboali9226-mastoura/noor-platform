@@ -1,4 +1,5 @@
 import {fetchNoorPersonalToday} from "../src/noor-personal-today-client.js";
+import {listNoorDurableOutboxEntries} from "../src/noor-personal-durable-outbox-r410.js";
 import {NoorContextHelp} from "../src/noor-context-help-r382.js";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -1049,7 +1050,9 @@ for(const atomic of [false,true])test(`N3 latest cancel survives failed predeces
   await act(async()=>{
     try{await waitForCondition(()=>t.container.querySelector('[data-testid="r410-durable-recovery-review"]')===null,"acknowledged durable intent should be removed from the recovery review");}
     catch{
+      const remaining=await listNoorDurableOutboxEntries(today.today.personalDay.userId);
       console.log("N3 atomic remaining save alerts:",[...t.container.querySelectorAll('.np-failed-save')].map(node=>node.textContent));
+      console.log("N3 atomic remaining outbox entries:",remaining.map(entry=>({entryId:entry.entryId,command:JSON.parse(entry.body)})));
       throw new Error("Acknowledged atomic save left a recovery/failure notice visible");
     }
   });
