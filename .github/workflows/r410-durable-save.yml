@@ -5,6 +5,7 @@
 # Trace owner fencing when the acknowledged outbox record is removed.
 # Guard initial outbox hydration against stale reads racing local writes and acknowledgements.
 # Trace the hydration revision fence and state removal ordering in the atomic N3 case.
+# Observe the async cleanup outside React act so the committed UI state can flush.
 name: R410 durable save browser tests
 on:
   pull_request:
