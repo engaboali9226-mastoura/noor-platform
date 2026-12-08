@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import {
   isNoorDurableOutboxCommand,
   validateNoorDurableOutboxEntry,
@@ -56,4 +57,28 @@ test("durable outbox rejects body mutation after the request ID was assigned", (
     changed,
     "entry-4",
   ), /OUTBOX_COMMAND_INTENT_MISMATCH/u);
+});
+
+
+test("R410 application path persists the exact atomic intent before network dispatch", () => {
+  const source = readFileSync(new URL("../src/noor-personal-application-view.tsx", import.meta.url), "utf8");
+  const start = source.indexOf("const dispatchFast=");
+  const end = source.indexOf("const drainFast=", start);
+  assert.ok(start >= 0 && end > start, "dispatchFast implementation must exist");
+  const dispatch = source.slice(start, end);
+  const persist = dispatch.indexOf("await putNoorDurableOutboxEntry(durableEntry)");
+  const send = dispatch.indexOf("await runCommand(attempt.command,true,attempt.intent");
+  const acknowledge = dispatch.indexOf("if(ok)");
+  const cleanup = dispatch.indexOf("await deleteNoorDurableOutboxEntry(durableOwner,entryId)");
+  assert.ok(persist >= 0 && send > persist, "durable write must complete before network dispatch");
+  assert.ok(acknowledge > send && cleanup > acknowledge, "local entry may be removed only after acknowledged success");
+  assert.match(dispatch, /ownerRef\.current!==durableOwner/u, "owner switch must fence the dispatch");
+});
+
+test("R410 startup recovery lists entries for the authenticated owner without auto-replaying", () => {
+  const source = readFileSync(new URL("../src/noor-personal-application-view.tsx", import.meta.url), "utf8");
+  assert.match(source, /listNoorDurableOutboxEntries\(owner\)/u);
+  assert.match(source, /r410-durable-recovery-review/u);
+  const recoveryEffect = source.slice(source.indexOf("listNoorDurableOutboxEntries(owner)"), source.indexOf("const signOut=", source.indexOf("listNoorDurableOutboxEntries(owner)")));
+  assert.doesNotMatch(recoveryEffect, /sendR386CommandIntent|runCommand\(/u);
 });
