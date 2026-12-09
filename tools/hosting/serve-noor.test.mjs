@@ -225,15 +225,11 @@ test('R410 scheduler projection is accepted by production PostgREST before a Ren
     },
   });
 
-  try {
-    const { data, error } = await client
-      .from('noor_personal_foundations')
-      .select('user_id,personal_days:state->personalDays')
-      .limit(0);
+  const { data, error } = await client
+    .from('noor_personal_foundations')
+    .select('user_id,personal_days:state->personalDays')
+    .limit(0);
 
-    assert.equal(error, null, error?.code ?? 'PostgREST scheduler projection request failed');
-    assert.deepEqual(data, []);
-  } finally {
-    await client.auth.dispose();
-  }
+  assert.equal(error, null, error?.code ?? 'PostgREST scheduler projection request failed');
+  assert.deepEqual(data, []);
 });
