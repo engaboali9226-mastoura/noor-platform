@@ -68,13 +68,17 @@ export interface PersonalControlExecutor {
   ): Promise<Readonly<{
     status: 200 | 401 | 403 | 503;
     body?: unknown;
+    atomicSaveProtocol?: "r386";
   }>>;
+
+  inspectCommandReceipt?(input:Readonly<{sessionId:string|null;command:unknown;requestId?:string}>):Promise<Readonly<{status:204|400|401|403|503}>>;
 
   executeCommand(
     input: Readonly<{
       sessionId: string | null;
       command: unknown;
       requestId?: string;
+      requireAtomic?: "r386";
     }>,
   ): Promise<Readonly<{
     status: 200 | 204 | 400 | 401 | 403 | 409 | 503;
@@ -86,6 +90,7 @@ export interface PersonalControlExecutor {
 // Neither the browser nor a header can select the owner or enable this path.
 export interface R386AtomicSaveCandidate {
   useForOwner?(input: Readonly<{trustedNoorSessionId:string;ownerId:string}>):Promise<boolean>;
+  inspectReceipt?(input:Readonly<{trustedNoorSessionId:string;ownerId:string;requestId:string;command:unknown}>):Promise<Readonly<{status:204|503}>>;
   openRead?(input: Readonly<{trustedNoorSessionId:string;ownerId:string}>):Promise<PersonalFoundationOperation>;
   run(input: Readonly<{
     trustedNoorSessionId?: string;
@@ -370,6 +375,7 @@ implements PersonalControlExecutor {
   ): Promise<Readonly<{
     status: 200 | 401 | 403 | 503;
     body?: unknown;
+    atomicSaveProtocol?: "r386";
   }>> {
     const resolved =
       await this.resolveUser(
@@ -383,10 +389,16 @@ implements PersonalControlExecutor {
     }
 
     try {
-      const scope = await this.openAuthorizedRead(input.sessionId,resolved.userId);
+      const candidate=await this.selectedCandidate(input.sessionId,resolved.userId);
+      const atomicRead=!!candidate?.openRead;
+      if(atomicRead&&!input.sessionId)return empty(401);
+      const scope=atomicRead
+        ? await candidate!.openRead!({trustedNoorSessionId:input.sessionId!,ownerId:resolved.userId})
+        : await this.dependencies.foundation.openOperation(resolved.userId);
 
       return Object.freeze({
         status: 200 as const,
+        ...(atomicRead?{atomicSaveProtocol:"r386" as const}:{}),
         body:
           buildPersonalWorkspace(
             resolved.userId,
@@ -447,11 +459,25 @@ implements PersonalControlExecutor {
     return empty(503);
   }
 
+  public async inspectCommandReceipt(input:Readonly<{sessionId:string|null;command:unknown;requestId?:string}>):Promise<Readonly<{status:204|400|401|403|503}>>{
+    const command=parsePersonalCommand(input.command);
+    if(!command||command.type!=="set-execution-completed"||!validCandidateClientRequestId(input.requestId))return empty(400);
+    const resolved=await this.resolveUser(input.sessionId);
+    if(resolved.kind==="error")return empty(resolved.status);
+    if(!input.sessionId)return empty(401);
+    try{
+      const candidate=await this.selectedCandidate(input.sessionId,resolved.userId);
+      if(!candidate?.inspectReceipt)return empty(503);
+      return await candidate.inspectReceipt({trustedNoorSessionId:input.sessionId,ownerId:resolved.userId,requestId:input.requestId,command});
+    }catch{return empty(503);}
+  }
+
   public async executeCommand(
     input: Readonly<{
       sessionId: string | null;
       command: unknown;
       requestId?: string;
+      requireAtomic?: "r386";
     }>,
   ): Promise<Readonly<{
     status: 200 | 204 | 400 | 401 | 403 | 409 | 503;
@@ -475,6 +501,8 @@ implements PersonalControlExecutor {
       if(resolved.kind==="error")return empty(resolved.status);
       let candidate:R386AtomicSaveCandidate|undefined;
       try{candidate=await this.selectedCandidate(input.sessionId,resolved.userId);}catch{return empty(503);}
+      // Never execute a required atomic intent through the legacy writer.
+      if(input.requireAtomic==="r386"&&!candidate)return empty(503);
       if(candidate){
         if(!validCandidateClientRequestId(input.requestId))return empty(400);
         if(!input.sessionId)return empty(401);
@@ -516,6 +544,8 @@ implements PersonalControlExecutor {
 
     let candidate:R386AtomicSaveCandidate|undefined;
     try{candidate=await this.selectedCandidate(input.sessionId,resolved.userId);}catch{return empty(503);}
+    // Never execute a required atomic intent through the legacy writer.
+    if(input.requireAtomic==="r386"&&!candidate)return empty(503);
     if(candidate){
       if(!validCandidateClientRequestId(input.requestId))return empty(400);
       if(!input.sessionId)return empty(401);
