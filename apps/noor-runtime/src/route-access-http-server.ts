@@ -45,6 +45,7 @@ export const NOOR_SESSION_COOKIE_NAME =
 export const PERSONAL_TODAY_HTTP_PATH = "/api/noor/personal/today";
 export const PERSONAL_WORKSPACE_HTTP_PATH = "/api/noor/personal/workspace";
 export const PERSONAL_COMMAND_HTTP_PATH = "/api/noor/personal/command";
+export const PERSONAL_COMMAND_RECEIPT_HTTP_PATH = "/api/noor/personal/command-receipt";
 
 export const MAX_ROUTE_ACCESS_REQUEST_BODY_BYTES =
   8_192;
@@ -671,7 +672,7 @@ async function handlePersonalToday(
         ),
     });
 
-  if((result.status===200||result.status===409)&&executor.atomicSaveProtocol==="r386")response.setHeader("X-Noor-Atomic-Save","r386");
+  if((result.status===200||result.status===409)&&result.atomicSaveProtocol==="r386")response.setHeader("X-Noor-Atomic-Save","r386");
   if (
     result.status
     === 200
@@ -768,7 +769,7 @@ async function handlePersonalWorkspace(
   });
 
   if (result.status === 200) {
-    if(executor.atomicSaveProtocol==="r386")response.setHeader("X-Noor-Atomic-Save","r386");
+    if(result.atomicSaveProtocol==="r386")response.setHeader("X-Noor-Atomic-Save","r386");
     if (result.body === undefined) {
       writeEmpty(response, 500);
       return;
@@ -779,6 +780,26 @@ async function handlePersonalWorkspace(
   }
 
   writeEmpty(response, result.status);
+}
+
+async function handlePersonalCommandReceipt(
+  executor:import("./personal-control-operation.js").PersonalControlExecutor,
+  expectedOrigin:string|undefined,
+  request:IncomingMessage,response:ServerResponse,
+):Promise<void>{
+  if(request.method!=="POST"){writeEmpty(response,405,{Allow:"POST"});return;}
+  if(!expectedOrigin||request.headers.origin!==expectedOrigin){writeEmpty(response,403);return;}
+  if(!isSupportedContentType(request.headers["content-type"])){writeEmpty(response,415);return;}
+  if(request.headers["x-noor-require-atomic-save"]!=="r386"){writeEmpty(response,400);return;}
+  const requestId=request.headers["x-noor-request-id"];
+  if(typeof requestId!=="string"){writeEmpty(response,400);return;}
+  const body=await readRequestBody(request,MAX_PERSONAL_COMMAND_REQUEST_BODY_BYTES);
+  if(body.kind==="too-large"){writeEmpty(response,413);return;}
+  let command:unknown;
+  try{command=JSON.parse(body.body);}catch{writeEmpty(response,400);return;}
+  if(!executor.inspectCommandReceipt){writeEmpty(response,503);return;}
+  const result=await executor.inspectCommandReceipt({sessionId:sessionIdFromCookieHeader(request.headers.cookie),command,requestId});
+  writeEmpty(response,result.status,result.status===204?{"X-Noor-Receipt-Check":"r386"}:{});
 }
 
 async function handlePersonalCommand(
@@ -840,6 +861,7 @@ async function handlePersonalCommand(
   }));
   const result = await executor.executeCommand({
     ...(requestId===undefined?{}:{requestId}),
+    ...(requireAtomic==="r386"?{requireAtomic:"r386" as const}:{}),
     sessionId:
       sessionIdFromCookieHeader(
         request.headers.cookie,
@@ -901,6 +923,7 @@ async function handleRequest(
   sessionLogoutR269: RouteAccessHttpServerOptions["sessionLogoutR269"],
   adminAccountsHandler: ((request:IncomingMessage,response:ServerResponse)=>Promise<void>)|undefined,
   labJournalHandler: ((request:IncomingMessage,response:ServerResponse)=>Promise<void>) | undefined,
+  receiptOrigin:string|undefined,
   request:
     IncomingMessage,
   response:
@@ -939,6 +962,12 @@ async function handleRequest(
       request,
       response,
     );
+    return;
+  }
+
+  if(request.url===PERSONAL_COMMAND_RECEIPT_HTTP_PATH){
+    if(!personalControl){writeEmpty(response,404);return;}
+    await handlePersonalCommandReceipt(personalControl,receiptOrigin,request,response);
     return;
   }
 
@@ -1195,6 +1224,7 @@ export function createRouteAccessHttpServer(
           options.sessionLogoutR269,
           adminAccountsHandler,
           labJournalHandler,
+          options.sessionEstablishment?.publicOrigin,
           request,
           response,
         ).catch(

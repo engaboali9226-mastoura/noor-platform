@@ -50,6 +50,7 @@ export interface PersonalTodayExecutor {
         | 503;
       body?:
         unknown;
+      atomicSaveProtocol?: "r386";
     }>
   >;
 }
@@ -171,6 +172,7 @@ implements PersonalTodayExecutor {
         | 503;
       body?:
         unknown;
+      atomicSaveProtocol?: "r386";
     }>
   > {
     if (
@@ -295,6 +297,7 @@ implements PersonalTodayExecutor {
       );
     }
 
+    let selectedAtomic=false;
     try {
       const ownerId=userId.toString();
       let scope:PersonalFoundationOperation;
@@ -310,12 +313,15 @@ implements PersonalTodayExecutor {
       const atomic=this.dependencies.atomicSaveCandidate;
       const selected=atomic&&(!atomic.useForOwner||await atomic.useForOwner({trustedNoorSessionId:input.sessionId,ownerId}));
       if(atomic&&selected){
+        selectedAtomic=true;
         const instant=this.dependencies.ensureToday.clock.now();
         if(!input.sessionId)return empty(401);
         const candidate=await atomic.reconcile({
           ownerId,instant,trustedNoorSessionId:input.sessionId,evaluate:operation=>executeToday(operation,instant),
         });
-        if(candidate.status!==200)return empty(candidate.status);
+        if(candidate.status!==200)return candidate.status===409
+          ? Object.freeze({status:409 as const,atomicSaveProtocol:"r386" as const})
+          : empty(candidate.status);
         scope=candidate.scope;
         today=candidate.value;
       }else{
@@ -363,6 +369,7 @@ implements PersonalTodayExecutor {
       return Object.freeze({
         status:
           200 as const,
+        ...(selectedAtomic?{atomicSaveProtocol:"r386" as const}:{}),
         body:
           {...today,location,...(precedingNight?{precedingNight}:{}),...(upcomingFriday?{upcomingFriday}:{}),workspace:buildPersonalWorkspace(userId.toString(),scope.snapshot,this.dependencies.ensureToday.clock.now())},
       });
@@ -372,9 +379,9 @@ implements PersonalTodayExecutor {
           error,
         )
       ) {
-        return empty(
-          409,
-        );
+        return selectedAtomic
+          ? Object.freeze({status:409 as const,atomicSaveProtocol:"r386" as const})
+          : empty(409);
       }
 
       if (

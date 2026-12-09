@@ -1,0 +1,66 @@
+
+import React from "react";
+import {createRoot} from "react-dom/client";
+import {NoorPersonalApplicationView} from "./src/noor-personal-application-view";
+import {fetchNoorPersonalToday} from "./src/noor-personal-today-client";
+import {listNoorDurableOutboxEntries} from "./src/noor-personal-durable-outbox-r410";
+__FIXTURE_DATA__
+const more=Array.from({length:6},(_,i)=>({...today.today.habits[0]!,id:`e${i+3}`,definitionId:`d${i+3}`,title:`عادة تحقق ${i+1}`}));
+const habits=[...today.today.habits,...more];
+const data={...today,today:{...today.today,habits}};
+const w={...workspace,workspace:{...workspace.workspace,definitions:[...workspace.workspace.definitions,...more.map(item=>({...workspace.workspace.definitions[1]!,id:item.definitionId,title:item.title}))],finance:{userId:"user",currency:"SAR",accounts:[],debts:[],entries:[],requests:[]}}};
+const writes:{id:string;body:string}[]=[],checks:{id:string;body:string}[]=[];const committed=new Map<string,string>(),completed=new Set<string>();let mode="unconfirmed",reads=0;
+const headers={"content-type":"application/json","X-Noor-Atomic-Save":"r386"};
+const execution=()=>habits.map(h=>({...h,status:completed.has(h.id)?"Completed":"Pending"}));
+window.fetch=async(input,init)=>{
+ const path=new URL(String(input),location.origin).pathname,id=new Headers(init?.headers).get("X-Noor-Request-Id")??"",body=String(init?.body);
+ if(path==="/api/noor/personal/command"){
+  if(!id||committed.has(id))throw Error("unexpected duplicated command");
+  writes.push({id,body});committed.set(id,body);const cmd=JSON.parse(body);if(cmd.completed)completed.add(cmd.executionId);else completed.delete(cmd.executionId);
+  throw Error("synthetic ACK loss after commit");
+ }
+ if(path==="/api/noor/personal/command-receipt"){
+  if(committed.get(id)!==body)throw Error("receipt request not immutable");checks.push({id,body});
+  if(mode==="expired")return new Response(null,{status:401});
+  if(mode==="unconfirmed")return new Response(null,{status:503});
+  return new Response(null,{status:204,headers:{"X-Noor-Receipt-Check":"r386"}});
+ }
+ if(path==="/api/noor/personal/today"){
+  reads++;if(mode==="expired")return new Response(null,{status:401});
+  const ws=mode==="wrong-workspace"?{...w.workspace,finance:{...w.workspace.finance,userId:"other-user"},definitions:w.workspace.definitions.map(d=>({...d,title:"FOREIGN_OWNER_SENTINEL"}))}:w.workspace;
+  return new Response(JSON.stringify({...data.today,habits:execution(),workspace:ws}),{status:200,headers});
+ }
+ if(path==="/api/noor/personal/workspace")return new Response(JSON.stringify(w.workspace),{status:200,headers});
+ return new Response(JSON.stringify({current:{temperature_2m:29.4}}),{status:200,headers:{"content-type":"application/json"}});
+};
+const wait=async(f:()=>boolean|Promise<boolean>,label:string)=>{const deadline=Date.now()+14000;while(Date.now()<deadline){if(await f())return;await new Promise(r=>setTimeout(r,30));}throw Error(label);};
+const ensure=(condition:unknown,label:string)=>{if(!condition)throw Error(label);};
+const entries=()=>listNoorDurableOutboxEntries("user");
+const checkbox=(title:string)=>document.querySelector<HTMLInputElement>(`[aria-label="إتمام عادة ${title} اليوم"]`);
+const online=async(expectedChecks:number)=>{const prior=reads;await new Promise(r=>setTimeout(r,1100));window.dispatchEvent(new Event("online"));await wait(()=>checks.length===expectedChecks&&reads>prior,"receipt cycle did not finish within budget");await new Promise(r=>setTimeout(r,350));};
+(async()=>{
+ try{
+  await fetchNoorPersonalToday();
+  createRoot(document.getElementById("root")!).render(<NoorPersonalApplicationView initialResult={data} initialWorkspace={w}/>);
+  await wait(()=>habits.every(h=>!!checkbox(h.title)),"mounted habit controls missing");
+  for(const h of habits)checkbox(h.title)!.click();
+  await wait(async()=>writes.length===7&&(await entries()).length===7&&document.querySelectorAll(".np-failed-save").length>=8,"seven independent uncertain saves must remain durable");
+  const start=reads;await online(5);
+  ensure((await entries()).length===7,"missing receipt must retain all entries");
+  mode="ack";await online(10);await wait(async()=>(await entries()).length===2,"second bounded cycle should settle five");
+  ensure(new Set(checks.map(x=>x.id)).size===7,"later IDs were starved");
+  await online(12);await wait(async()=>(await entries()).length===0,"third cycle should settle remaining two");
+  ensure(writes.length===7&&committed.size===7&&reads-start===3,"replay or extra projection read");
+  ensure(habits.every(h=>checkbox(h.title)?.checked),"settled completion projection missing");
+  // A new independent intent is ambiguous; a matching receipt cannot authorize a foreign workspace.
+  checkbox(habits[0]!.title)!.click();
+  await wait(async()=>writes.length===8&&(await entries()).length===1&&!!Array.from(document.querySelectorAll("button")).find(b=>b.textContent==="تحقق من إيصال الحفظ"),"new uncertain intent missing");
+  mode="wrong-workspace";await online(13);
+  ensure((await entries()).length===1,"foreign workspace must not settle entry");
+  ensure(!document.body.textContent?.includes("FOREIGN_OWNER_SENTINEL"),"foreign workspace exposed");
+  mode="expired";await online(14);
+  await wait(()=>!document.querySelector(`[aria-label="إتمام عادة ${habits[0]!.title} اليوم"]`),"expired session should fence mounted view");
+  ensure((await entries()).length===1&&writes.length===8,"expired session must retain entry without replay");
+  (window as any).__n2Result={status:"PASS",writes:writes.length,commits:committed.size,checks:checks.length,uniqueFirstTwo:new Set(checks.slice(0,10).map(x=>x.id)).size,firstThreeProjectionReads:3,replay:0,foreignWorkspaceBlocked:true,expiredRetained:true,receiptBodyBytes:checks.reduce((n,x)=>n+new TextEncoder().encode(x.body).length,0)};
+ }catch(e){(window as any).__n2Result={status:"FAIL",reason:e instanceof Error?e.message:"unknown"};}
+})();
