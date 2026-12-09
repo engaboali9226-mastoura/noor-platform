@@ -258,7 +258,7 @@ export function createNoorR386G1SqlCommitAdapter(
           const projected = probe.rows[0];
           const projectedRevision = typeof projected?.revision === "number"
             ? projected.revision
-            : typeof projected?.revision === "string" && /^\\d+$/u.test(projected.revision)
+            : typeof projected?.revision === "string" && /^\d+$/u.test(projected.revision)
               ? Number(projected.revision) : Number.NaN;
           if (probe.rows.length !== 1 || typeof projected?.existed !== "boolean"
             || !Number.isSafeInteger(projectedRevision) || projectedRevision < 0
