@@ -99,6 +99,10 @@ export interface NoorPersonalFoundationDatabase {
     readonly Views:
       Record<string, never>;
     readonly Functions:{
+      readonly noor_scheduler_personal_day_boundaries_n1: {
+        readonly Args: { readonly p_now: string; readonly p_after_user_id: string | null };
+        readonly Returns: Json;
+      };
       readonly noor_initialize_personal_profile_r321:{
         readonly Args:{readonly p_user_id:string;readonly p_city:string;readonly p_method:string};
         readonly Returns:boolean;
@@ -1142,10 +1146,10 @@ implements
   }
 
   /**
-   * Scheduler-only projection. It deliberately reads only the small
-   * personalDays JSONB member, never the full Foundation state.
+   * Scheduler-only projection. PostgreSQL selects the boundaries that
+   * contain this tick; the runtime still checks the local civil date.
    */
-  public async listKnownUsersWithPersonalDays():
+  public async listKnownUsersWithPersonalDays(now: IsoInstant):
   Promise<readonly {
     readonly userId: string;
     readonly personalDays: readonly {
@@ -1159,40 +1163,54 @@ implements
   }[]> {
     this.assertReady();
 
-    const response = await this.client
-      .from("noor_personal_foundations")
-      .select("user_id,personal_days:state->personalDays" as never);
-
-    if (response.error) {
-      throw new ProductionAdapterError(
-        "PersistenceUnavailable",
-        "Unable to read the Scheduler Personal Day projection.",
-        { cause: response.error },
-      );
-    }
-
-    const rows: unknown = response.data ?? [];
-    if (!Array.isArray(rows)) {
-      throw new ProductionAdapterError(
-        "PersistenceCorruptRecord",
-        "Scheduler Personal Day projection is not an array.",
-      );
-    }
-
-    const users = rows.map((row: unknown) => {
-      if (
-        !isRecord(row)
-        || typeof row.user_id !== "string"
-        || row.user_id.trim().length === 0
-        || !Array.isArray(row.personal_days)
-      ) {
+    const pageSize = 100; // Fixed by noor_scheduler_personal_day_boundaries_n1.
+    const rows: { userId: string; personalDays: unknown[] }[] = [];
+    const seenUsers = new Set<string>();
+    let afterUserId: string | null = null;
+    for (;;) {
+      const response = await this.client.rpc("noor_scheduler_personal_day_boundaries_n1", {
+        p_now: now,
+        p_after_user_id: afterUserId,
+      });
+      if (response.error) {
         throw new ProductionAdapterError(
-          "PersistenceCorruptRecord",
-          "Scheduler Personal Day projection has an invalid user row.",
+          "PersistenceUnavailable",
+          "Unable to read the Scheduler Personal Day projection.",
+          { cause: response.error },
         );
       }
 
-      const personalDays = row.personal_days.map((day: unknown) => {
+      const page: unknown = response.data;
+      if (!Array.isArray(page) || page.length > pageSize) {
+        throw new ProductionAdapterError(
+          "PersistenceCorruptRecord",
+          "Scheduler Personal Day projection has an invalid page.",
+        );
+      }
+      for (const row of page) {
+        if (
+          !isRecord(row)
+          || typeof row.user_id !== "string"
+          || row.user_id.trim().length === 0
+          || !Array.isArray(row.personal_days)
+          || seenUsers.has(row.user_id)
+        ) {
+          throw new ProductionAdapterError(
+            "PersistenceCorruptRecord",
+            "Scheduler Personal Day projection has an invalid or repeated owner.",
+          );
+        }
+        seenUsers.add(row.user_id);
+        afterUserId = row.user_id;
+        rows.push({ userId: row.user_id, personalDays: row.personal_days });
+      }
+      if (page.length < pageSize) {
+        break;
+      }
+    }
+
+    const users = rows.map(({ userId, personalDays }) => {
+      const boundaries = personalDays.map((day: unknown) => {
         if (!isRecord(day) || !isRecord(day.boundary)) {
           throw new ProductionAdapterError(
             "PersistenceCorruptRecord",
@@ -1220,16 +1238,8 @@ implements
         return { boundary: { startAt, endAt, localDate, timeZone } };
       });
 
-      return { userId: row.user_id, personalDays };
+      return { userId, personalDays: boundaries };
     });
-
-    const userIds = users.map(user => user.userId);
-    if (new Set(userIds).size !== userIds.length) {
-      throw new ProductionAdapterError(
-        "PersistenceCorruptRecord",
-        "Scheduler Personal Day projection contains duplicate users.",
-      );
-    }
 
     return users.sort((left, right) => left.userId.localeCompare(right.userId));
   }

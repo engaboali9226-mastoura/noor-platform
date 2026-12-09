@@ -20,7 +20,7 @@ const idGenerator=new CryptographicIdGenerator();
 const atomicSaveCandidate=createR386RuntimeSaveCandidate({database,keys:new Map([["ci-key",Buffer.alloc(32,91)]]),activeKeyId:"ci-key",clock,syntheticOnly:true});
 const foundation={
  openOperation:owner=>openR386CandidateReadScope(database,owner),
- listKnownUserIds:async()=>[a],
+ listKnownUsersWithPersonalDays:async()=>[{userId:a,personalDays:[]}],
 };
 const dependencies={
  isRuntimeRunning:()=>true,
