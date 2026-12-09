@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - product/noor-personal-mvp
+      - diagnostic/noor-session-failure
   pull_request:
     branches:
       - main
