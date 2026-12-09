@@ -202,7 +202,7 @@ test('NOOR 1.0.1 HTTP fixture cannot opt into HSTS through forwarded headers',()
 },{publicOrigin:'http://noor.example'}));
 
 
-test('R410 scheduler projection is accepted by production PostgREST before a Render build can pass', async (t) => {
+test('N1 scheduler RPC is accepted by PostgREST before a Render build can pass', async (t) => {
   const onRender = Boolean(process.env.RENDER_SERVICE_ID);
   const url = process.env.SUPABASE_URL;
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -226,9 +226,10 @@ test('R410 scheduler projection is accepted by production PostgREST before a Ren
   });
 
   const { data, error } = await client
-    .from('noor_personal_foundations')
-    .select('user_id,personal_days:state->personalDays')
-    .limit(0);
+    .rpc('noor_scheduler_personal_day_boundaries_n1', {
+      p_now: null,
+      p_after_user_id: null,
+    });
 
   assert.equal(error, null, error?.code ?? 'PostgREST scheduler projection request failed');
   assert.deepEqual(data, []);

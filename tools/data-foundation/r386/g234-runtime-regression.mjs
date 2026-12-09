@@ -8,7 +8,7 @@ import { evaluateR386InitializationCandidate } from "@noor/personal";
 import { Pool } from "pg";
 import { executeReceiptCandidate } from "./receipt-bridge.mjs";
 import { createPersistentSaveAdapter } from "./s3-persistent-adapter.mjs";
-import { createR386RuntimeSaveCandidate,openR386CandidateReadScope } from "./s3-runtime-coordinator.mjs";
+import { createR386RuntimeSaveCandidate } from "./s3-runtime-coordinator.mjs";
 import { createR386ScheduledSaveCandidate } from "./g234-scheduler-candidate.mjs";
 import { PersonalDailyMaterializationScheduler } from "../../../apps/noor-runtime/dist/personal-daily-materialization-scheduler.js";
 import { projectS4Analytics } from "./s4-analytics-projection.mjs";
@@ -167,7 +167,14 @@ try {
   await observer.query("SELECT "+cs+"s3_matches($1,$2::jsonb)",[p,JSON.stringify(state.state.outbox)]);
   console.log("R386_RUNTIME_REAL_HOST_COMMAND_TODAY_WORKSPACE_PASS");
   const future=new Date(Date.now()+36*3600_000).toISOString(),slot=future.slice(0,16).replace(/[-:T]/g,"");
-  const scheduler=new PersonalDailyMaterializationScheduler({foundation:{listKnownUserIds:async()=>[p],openOperation:ownerId=>openR386CandidateReadScope(scheduled.database,ownerId)},atomicSaveCandidate:scheduled.candidate,clock:{now:()=>future}});
+  const scheduler = new PersonalDailyMaterializationScheduler({
+    foundation: {
+      listKnownUsersWithPersonalDays: async () => [{ userId: p, personalDays: [] }],
+      openOperation: () => assert.fail("scheduler must use the R386 snapshot"),
+    },
+    atomicSaveCandidate: scheduled.candidate,
+    clock: { now: () => future },
+  });
   await operations.sessionRevocation.execute({sessionId:first.trustedNoorSessionId});
   await operations.sessionRevocation.execute({sessionId:second.trustedNoorSessionId});
   await scheduler.tick();await scheduler.stop();
