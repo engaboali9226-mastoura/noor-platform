@@ -8,7 +8,7 @@ test("R98: scheduler does not accept yesterday's overlapping Fajr day after civi
   clock:{now(){return "2026-10-31T21:00:00.000Z";}},
   idGenerator:{next(prefix:string){return `${prefix}-1`; }},
   foundation:{
-   async listKnownUserIds(){return ["u"];},
+   async listKnownUsersWithPersonalDays(){return [{userId:"u",personalDays:[{boundary:{localDate:"2026-10-31",timeZone:"Asia/Riyadh",startAt:"2026-10-31T02:00:00.000Z",endAt:"2026-11-01T02:00:00.000Z"}}]}];},
    async openOperation(){return {
     locations:{async getEffective(){locationReads++;return null;}},
     prayerPolicies:{async getEffective(){return null;}},

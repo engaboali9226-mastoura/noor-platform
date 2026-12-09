@@ -200,3 +200,36 @@ test('NOOR 1.0.1 security headers cover static, HEAD, API and errors without cha
 test('NOOR 1.0.1 HTTP fixture cannot opt into HSTS through forwarded headers',()=>fixture(async({port})=>{
  const r=await request(port,'/healthz',{headers:{'x-forwarded-proto':'https'}});assert.equal(r.headers['strict-transport-security'],undefined);assert.equal(r.headers['x-frame-options'],'DENY');
 },{publicOrigin:'http://noor.example'}));
+
+
+test('R410 scheduler projection is accepted by production PostgREST before a Render build can pass', async (t) => {
+  const onRender = Boolean(process.env.RENDER_SERVICE_ID);
+  const url = process.env.SUPABASE_URL;
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !serviceKey) {
+    if (onRender) {
+      assert.fail('Render build is missing the server-only Supabase credentials required for the read-only scheduler projection check.');
+    }
+    t.skip('Live PostgREST check runs in Render builds where the server-only credential is available.');
+    return;
+  }
+
+  const { createClient } = await import('@supabase/supabase-js');
+  const client = createClient(url, serviceKey, {
+    auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
+    global: {
+      fetch: (input, init = {}) => fetch(input, {
+        ...init,
+        signal: AbortSignal.timeout(15000),
+      }),
+    },
+  });
+
+  const { data, error } = await client
+    .from('noor_personal_foundations')
+    .select('user_id,personal_days:state->personalDays')
+    .limit(0);
+
+  assert.equal(error, null, error?.code ?? 'PostgREST scheduler projection request failed');
+  assert.deepEqual(data, []);
+});
