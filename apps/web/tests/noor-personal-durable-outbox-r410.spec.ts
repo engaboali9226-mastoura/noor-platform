@@ -113,9 +113,9 @@ test("durable outbox commits, decrypts, and deletes an owner-scoped entry withou
 test("R410 recovery notice can be dismissed and reopened without discarding encrypted entries", () => {
   const source = readFileSync(new URL("../src/noor-personal-application-view.tsx", import.meta.url), "utf8");
   assert.match(source, /data-testid="r410-durable-recovery-dismiss"/u);
-  assert.match(source, /setDurableRecoveryNoticeDismissed\\(true\\)/u);
+  assert.match(source, /setDurableRecoveryNoticeDismissed\(true\)/u);
   assert.match(source, /data-testid="r410-durable-recovery-reopen"/u);
-  assert.match(source, /setDurableRecoveryNoticeDismissed\\(false\\)/u);
+  assert.match(source, /setDurableRecoveryNoticeDismissed\(false\)/u);
   const start = source.indexOf('data-testid="r410-durable-recovery-review"');
   const end = source.indexOf("{directReceipt?", start);
   assert.ok(start >= 0 && end > start, "recovery notice markup must exist");
