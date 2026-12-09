@@ -45,6 +45,10 @@ function rig(mode: Case = "success") {
           existed: true, revision: 7, state: { definitions: [], source: "original-noor" },
         } }] as Row[] };
       }
+      if (sql.startsWith("WITH authorized_state AS MATERIALIZED")) {
+        if (mode === "revoked" || mode === "mismatch") throw Error("R386_G1_NOOR_SESSION_DENIED");
+        return { rows: [{ existed: true, revision: "3" }] as Row[] };
+      }
       if (sql.startsWith("SELECT noor_r386_candidate.g1_authorized_load")) {
         if (mode === "revoked" || mode === "mismatch") throw Error("R386_G1_NOOR_SESSION_DENIED");
         if (mode === "databaseFailure") throw Error("hidden SQL data");
@@ -75,6 +79,59 @@ function rig(mode: Case = "success") {
   return { adapter, calls, releases: () => releases };
 }
 
+
+function cacheRig() {
+  let currentRevision = 3;
+  let currentState: Record<string, unknown> = { outbox: [], counter: 3 };
+  let sessionValid = true;
+  let fullLoads = 0;
+  let revisionProbes = 0;
+  const calls: Array<{ sql: string; params?: unknown[] }> = [];
+  const client: G1PostgresClient = {
+    async query<Row extends Record<string, unknown>>(sql: string, params?: unknown[]) {
+      calls.push({ sql, ...(params ? { params } : {}) });
+      if (sql.includes("FROM pg_catalog.pg_roles")) {
+        return { rows: [{ role_name: "noor_r386_g1_writer", is_superuser: false, bypass_rls: false }] as Row[] };
+      }
+      if (sql.startsWith("WITH authorized_state AS MATERIALIZED")) {
+        revisionProbes++;
+        if (!sessionValid) throw Error("R386_G1_NOOR_SESSION_DENIED");
+        return { rows: [{ existed: true, revision: String(currentRevision) }] as Row[] };
+      }
+      if (sql.startsWith("SELECT noor_r386_candidate.g1_authorized_load")) {
+        fullLoads++;
+        if (!sessionValid) throw Error("R386_G1_NOOR_SESSION_DENIED");
+        return { rows: [{ loaded: { existed: true, revision: currentRevision, state: structuredClone(currentState) } }] as Row[] };
+      }
+      if (sql.startsWith("SELECT noor_r386_candidate.g1_authorized_commit")) {
+        if (!sessionValid) throw Error("R386_G1_NOOR_SESSION_DENIED");
+        const expectedRevision = Number(params?.[4]);
+        if (expectedRevision !== currentRevision) return { rows: [{ outcome: { kind: "conflict" } }] as Row[] };
+        currentState = JSON.parse(String(params?.[6])) as Record<string, unknown>;
+        currentRevision++;
+        return { rows: [{ outcome: { kind: "committed", receipt: { revision: currentRevision } } }] as Row[] };
+      }
+      return { rows: [] as Row[] };
+    },
+    release() {},
+  };
+  const adapter = createNoorR386G1SqlCommitAdapter({
+    expectedSqlRole: "noor_r386_g1_writer",
+    pool: { async connect() { return client; } },
+  });
+  return {
+    adapter,
+    calls,
+    fullLoads: () => fullLoads,
+    revisionProbes: () => revisionProbes,
+    setExternalState(revision: number, state: Record<string, unknown>) {
+      currentRevision = revision;
+      currentState = structuredClone(state);
+    },
+    setSessionValid(value: boolean) { sessionValid = value; },
+  };
+}
+
 test("G1 single PostgreSQL transaction binds actual NOOR owner check to S3 receipt commit", async () => {
   const f = rig();
   const result = await f.adapter.commit(fixture);
@@ -89,6 +146,47 @@ test("G1 single PostgreSQL transaction binds actual NOOR owner check to S3 recei
   assert.equal(queries.some(query => query.includes("SELECT noor_r386_candidate.s3_commit")), false);
   assert.equal(queries.some(query => query.includes("SELECT noor_r386_candidate.g1_assert")), false);
   assert.equal(f.releases(), 1);
+});
+
+
+test("G1 caches the authorized snapshot behind a fresh revision probe and refreshes only on revision changes", async () => {
+  const f = cacheRig();
+  const session = {
+    trustedNoorSessionId: fixture.trustedNoorSessionId,
+    serverResolvedOwnerId: owner,
+  };
+
+  const first = await f.adapter.load(session);
+  const second = await f.adapter.load(session);
+  assert.deepEqual(first, { existed: true, revision: 3, state: { outbox: [], counter: 3 } });
+  assert.deepEqual(second, first);
+  assert.equal(f.revisionProbes(), 2);
+  assert.equal(f.fullLoads(), 1, "unchanged revision must not return the full snapshot to Render again");
+
+  // A scheduler or another instance advances the source revision.
+  f.setExternalState(4, { outbox: [], counter: 4 });
+  const refreshed = await f.adapter.load(session);
+  assert.deepEqual(refreshed, { existed: true, revision: 4, state: { outbox: [], counter: 4 } });
+  assert.equal(f.fullLoads(), 2, "a changed revision must force one authoritative refresh");
+
+  const committed = await f.adapter.commit({
+    ...fixture,
+    requestId: "g1-cache-update",
+    expectedExists: true,
+    expectedRevision: 4,
+    before: { outbox: [], counter: 4 },
+    after: { outbox: [], counter: 5 },
+  });
+  assert.deepEqual(committed, { kind: "committed", receipt: { revision: 5 } });
+
+  const afterCommit = await f.adapter.load(session);
+  assert.deepEqual(afterCommit, { existed: true, revision: 5, state: { outbox: [], counter: 5 } });
+  assert.equal(f.fullLoads(), 2, "a successful commit must advance the local cache without another full read");
+
+  // Cache contents are never returned without a fresh session/owner check.
+  f.setSessionValid(false);
+  await assert.rejects(f.adapter.load(session), /R386_G1_COMMIT_UNAVAILABLE/);
+  assert.equal(f.fullLoads(), 2);
 });
 
 test("G1 denies superuser and BYPASSRLS database connections before data access", async () => {
@@ -178,9 +276,10 @@ test("G1 source load cannot bypass live NOOR owner fence or SQL transaction",asy
   serverResolvedOwnerId:owner,
  });
  assert.deepEqual(loaded,{existed:true,revision:3,state:{outbox:[],counter:3}});
- assert.deepEqual(f.calls.map(c=>c.sql.includes("FROM pg_catalog.pg_roles")?"role":c.sql.includes("g1_authorized_load")?"guardedLoad":c.sql),
-  ["role","BEGIN","guardedLoad","COMMIT"]);
+ assert.deepEqual(f.calls.map(c=>c.sql.includes("FROM pg_catalog.pg_roles")?"role":c.sql.startsWith("WITH authorized_state AS MATERIALIZED")?"revisionProbe":c.sql.includes("g1_authorized_load")?"guardedLoad":c.sql),
+  ["role","BEGIN","revisionProbe","guardedLoad","COMMIT"]);
  assert.deepEqual(f.calls[2]?.params,[fixture.trustedNoorSessionId,owner]);
+ assert.deepEqual(f.calls[3]?.params,[fixture.trustedNoorSessionId,owner]);
  assert.equal(f.calls.some(c=>c.sql.includes("SELECT noor_r386_candidate.s3_load")),false);
  assert.equal(f.releases(),1);
  for(const mode of ["revoked","mismatch","databaseFailure"] as const){

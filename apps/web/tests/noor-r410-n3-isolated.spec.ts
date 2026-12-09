@@ -136,7 +136,25 @@ test("R410 keeps an uncertain atomic completion encrypted locally and never auto
     assert.equal(afterFailure[0]!.requestId, requests[0]!.id);
     assert.equal(afterFailure[0]!.body, JSON.stringify(requests[0]!.command));
     assert.equal(requests.length, 1, "uncertain write must never be automatically replayed");
-    assert.equal(t.container.querySelector('[data-testid="r410-durable-recovery-review"]')?.querySelector("button"), null, "recovery notice must not expose an unsafe retry control");
+    const dismiss = t.container.querySelector<HTMLButtonElement>('[data-testid="r410-durable-recovery-dismiss"]');
+    assert.ok(dismiss, "recovery notice should expose a safe dismiss action");
+    assert.equal(
+      t.container.querySelector('[data-testid="r410-durable-recovery-review"]')
+        ?.querySelectorAll('button:not([data-testid="r410-durable-recovery-dismiss"])').length,
+      0,
+      "recovery notice must not expose an unsafe retry or delete control",
+    );
+    act(() => dismiss.click());
+    assert.equal(t.container.querySelector('[data-testid="r410-durable-recovery-review"]'), null,
+      "dismissing the notice should remove the yellow recovery panel");
+    assert.ok(t.container.querySelector('[data-testid="r410-durable-recovery-reopen"]'),
+      "a compact reopen control should remain while the encrypted entry is unresolved");
+    assert.equal((await listNoorDurableOutboxEntries("user", t.indexedDB)).length, 1,
+      "dismissing the notice must not delete the encrypted recovery entry");
+    act(() => t.container.querySelector<HTMLButtonElement>('[data-testid="r410-durable-recovery-reopen"]')!.click());
+    assert.ok(t.container.querySelector('[data-testid="r410-durable-recovery-review"]'),
+      "the recovery panel should be available again on demand");
+    assert.equal(requests.length, 1, "dismiss and reopen must never replay the uncertain command");
   } finally {
     await act(async () => root.unmount());
     t.restore();

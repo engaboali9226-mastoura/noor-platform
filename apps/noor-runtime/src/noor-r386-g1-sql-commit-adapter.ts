@@ -81,6 +81,18 @@ function permittedInput(input: G1ReceiptCommitInput): boolean {
     && input.deleteRefs.every(value => typeof value === "string" && value.length <= 512);
 }
 
+
+interface CachedOwnerState {
+  readonly existed: boolean;
+  readonly revision: number;
+  readonly state: Record<string, unknown>;
+  readonly expiresAt: number;
+}
+
+function cloneJsonState(value: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  return JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
+}
+
 export function createNoorR386G1SqlCommitAdapter(
   input: Readonly<{
     pool: G1PostgresPool;
@@ -97,6 +109,31 @@ export function createNoorR386G1SqlCommitAdapter(
   if (!/^noor_r386_g1_[a-z0-9_]{1,48}$/u.test(input.expectedSqlRole)) {
     throw new Error("R386_G1_UNAPPROVED_SQL_ROLE");
   }
+  // The NOOR snapshot stays in this server process between commands. Every
+  // cache hit is preceded by a fresh session-guarded revision probe; external
+  // scheduler writes or another Render instance therefore invalidate it.
+  const stateCache = new Map<string, CachedOwnerState>();
+  const cacheTtlMs = 10 * 60 * 1000;
+  const cacheOwnerLimit = 8;
+  const rememberState = (
+    ownerId: string,
+    existed: boolean,
+    revision: number,
+    state: Readonly<Record<string, unknown>>,
+  ): void => {
+    stateCache.delete(ownerId);
+    stateCache.set(ownerId, {
+      existed,
+      revision,
+      state: cloneJsonState(state),
+      expiresAt: Date.now() + cacheTtlMs,
+    });
+    while (stateCache.size > cacheOwnerLimit) {
+      const oldest = stateCache.keys().next();
+      if (oldest.done) break;
+      stateCache.delete(oldest.value);
+    }
+  };
   // Also protect the replay/receipt lookup; checking only the write path
   // would let a revoked NOOR session acknowledge an old command receipt.
   const guarded = async <T>(
@@ -206,26 +243,69 @@ export function createNoorR386G1SqlCommitAdapter(
         || value.serverResolvedOwnerId.length > 512) {
         throw new Error("R386_G1_INVALID_LOAD_INPUT");
       }
-      return guarded(value.trustedNoorSessionId, value.serverResolvedOwnerId, async client => {
-        const response = await client.query<{ loaded: unknown }>(
-          "SELECT noor_r386_candidate.g1_authorized_load($1,$2) AS loaded",
-          [value.trustedNoorSessionId, value.serverResolvedOwnerId],
-        );
-        const loaded = response.rows[0]?.loaded;
-        if (response.rows.length !== 1 || loaded === null
-          || typeof loaded !== "object" || Array.isArray(loaded)) {
-          throw new Error("R386_G1_INVALID_LOAD_RESULT");
-        }
-        const state = (loaded as { state?: unknown }).state;
-        const existed = (loaded as { existed?: unknown }).existed;
-        const revision = (loaded as { revision?: unknown }).revision;
-        if (typeof existed !== "boolean" || !Number.isSafeInteger(revision)
-          || (revision as number) < 0 || (!existed && revision !== 0)
-          || state === null || typeof state !== "object" || Array.isArray(state)) {
-          throw new Error("R386_G1_INVALID_LOAD_RESULT");
-        }
-        return { existed, revision: revision as number, state: state as Record<string, unknown> };
-      });
+      const ownerId = value.serverResolvedOwnerId;
+      try {
+        return await guarded(value.trustedNoorSessionId, ownerId, async client => {
+          // Project only the revision out of the authorized load inside
+          // PostgreSQL. The full JSONB value is never returned on a cache hit.
+          const probe = await client.query<{ existed: unknown; revision: unknown }>(
+            "WITH authorized_state AS MATERIALIZED ("
+            + "SELECT noor_r386_candidate.g1_authorized_load($1,$2) AS payload"
+            + ") SELECT (payload->>'existed')::boolean AS existed,"
+            + "(payload->>'revision')::bigint AS revision FROM authorized_state",
+            [value.trustedNoorSessionId, ownerId],
+          );
+          const projected = probe.rows[0];
+          const projectedRevision = typeof projected?.revision === "number"
+            ? projected.revision
+            : typeof projected?.revision === "string" && /^\d+$/u.test(projected.revision)
+              ? Number(projected.revision) : Number.NaN;
+          if (probe.rows.length !== 1 || typeof projected?.existed !== "boolean"
+            || !Number.isSafeInteger(projectedRevision) || projectedRevision < 0
+            || (!projected.existed && projectedRevision !== 0)) {
+            throw new Error("R386_G1_INVALID_REVISION_PROBE");
+          }
+
+          const cached = stateCache.get(ownerId);
+          if (cached && cached.expiresAt > Date.now()
+            && cached.existed === projected.existed
+            && cached.revision === projectedRevision) {
+            stateCache.delete(ownerId);
+            stateCache.set(ownerId, cached);
+            return {
+              existed: cached.existed,
+              revision: cached.revision,
+              state: cloneJsonState(cached.state),
+            };
+          }
+          stateCache.delete(ownerId);
+
+          // Cold cache or changed revision: transfer the full snapshot once.
+          const response = await client.query<{ loaded: unknown }>(
+            "SELECT noor_r386_candidate.g1_authorized_load($1,$2) AS loaded",
+            [value.trustedNoorSessionId, ownerId],
+          );
+          const loaded = response.rows[0]?.loaded;
+          if (response.rows.length !== 1 || loaded === null
+            || typeof loaded !== "object" || Array.isArray(loaded)) {
+            throw new Error("R386_G1_INVALID_LOAD_RESULT");
+          }
+          const state = (loaded as { state?: unknown }).state;
+          const existed = (loaded as { existed?: unknown }).existed;
+          const revision = (loaded as { revision?: unknown }).revision;
+          if (typeof existed !== "boolean" || !Number.isSafeInteger(revision)
+            || (revision as number) < 0 || (!existed && revision !== 0)
+            || state === null || typeof state !== "object" || Array.isArray(state)) {
+            throw new Error("R386_G1_INVALID_LOAD_RESULT");
+          }
+          const result = { existed, revision: revision as number, state: state as Record<string, unknown> };
+          rememberState(ownerId, existed, result.revision, result.state);
+          return result;
+        });
+      } catch (error) {
+        stateCache.delete(ownerId);
+        throw error;
+      }
     },
     async lookup(value: Readonly<{
       trustedNoorSessionId: string;
@@ -250,31 +330,50 @@ export function createNoorR386G1SqlCommitAdapter(
     },
     async commit(value: G1ReceiptCommitInput): Promise<G1ReceiptCommitResult> {
       if (!permittedInput(value)) throw new Error("R386_G1_INVALID_COMMIT_INPUT");
-      return guarded(value.trustedNoorSessionId, value.serverResolvedOwnerId, async client => {
-        const result = await client.query<{ outcome: G1ReceiptCommitResult }>(
-          "SELECT noor_r386_candidate.g1_authorized_commit("
-          + "$1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9,$10::jsonb,$11::text[]) AS outcome",
-          [
-            value.trustedNoorSessionId,
-            value.serverResolvedOwnerId,
-            value.requestId,
-            value.expectedExists,
-            value.expectedRevision,
-            JSON.stringify(value.before),
-            JSON.stringify(value.after),
-            value.keyId,
-            value.digest,
-            JSON.stringify(value.fingerprints),
-            [...value.deleteRefs],
-          ],
-        );
-        const outcome = result.rows[0]?.outcome;
-        if (result.rows.length !== 1 || !outcome
-          || !["committed", "replay", "conflict"].includes(outcome.kind)) {
-          throw new Error("R386_G1_BAD_COMMIT_RESULT");
-        }
-        return outcome;
-      });
-    },
+      const ownerId = value.serverResolvedOwnerId;
+      try {
+        return await guarded(value.trustedNoorSessionId, ownerId, async client => {
+          const result = await client.query<{ outcome: G1ReceiptCommitResult }>(
+            "SELECT noor_r386_candidate.g1_authorized_commit("
+            + "$1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9,$10::jsonb,$11::text[]) AS outcome",
+            [
+              value.trustedNoorSessionId,
+              ownerId,
+              value.requestId,
+              value.expectedExists,
+              value.expectedRevision,
+              JSON.stringify(value.before),
+              JSON.stringify(value.after),
+              value.keyId,
+              value.digest,
+              JSON.stringify(value.fingerprints),
+              [...value.deleteRefs],
+            ],
+          );
+          const outcome = result.rows[0]?.outcome;
+          if (result.rows.length !== 1 || !outcome
+            || !["committed", "replay", "conflict"].includes(outcome.kind)) {
+            throw new Error("R386_G1_BAD_COMMIT_RESULT");
+          }
+          if (outcome.kind === "committed") {
+            const receipt = outcome.receipt as { revision?: unknown } | null;
+            if (receipt && Number.isSafeInteger(receipt.revision)
+              && (receipt.revision as number) >= 0) {
+              rememberState(ownerId, value.expectedExists || (receipt.revision as number) > 0,
+                receipt.revision as number, value.after);
+            } else {
+              stateCache.delete(ownerId);
+            }
+          } else {
+            // A replay or conflict may refer to a state newer than this request.
+            stateCache.delete(ownerId);
+          }
+          return outcome;
+        });
+      } catch (error) {
+        stateCache.delete(ownerId);
+        throw error;
+      }
+    }
   });
 }
