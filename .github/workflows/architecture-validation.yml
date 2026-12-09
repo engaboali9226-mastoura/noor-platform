@@ -25,6 +25,35 @@ jobs:
           node-version: 24.x
           cache: npm
 
+      - name: Verify Noor PostgREST Foundation projection
+        env:
+          SUPABASE_URL: https://lahazuxgkgxtubrzkmls.supabase.co
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${SUPABASE_SERVICE_ROLE_KEY}" ]; then
+            echo "::error::Required Actions secret SUPABASE_SERVICE_ROLE_KEY is not configured."
+            exit 1
+          fi
+          response_file="$(mktemp)"
+          trap 'rm -f "$response_file"' EXIT
+          status="$(curl --silent --show-error --output "$response_file" --write-out '%{http_code}' \
+            --get "${SUPABASE_URL}/rest/v1/noor_personal_foundations" \
+            --data-urlencode 'select=user_id,personal_days:state->personalDays' \
+            --data-urlencode 'limit=1' \
+            --header "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+            --header "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+            --header 'Accept: application/json')"
+          if [ "$status" != "200" ]; then
+            echo "::error::PostgREST projection returned HTTP $status; response body withheld."
+            exit 1
+          fi
+          if ! jq -e 'type == "array" and (length == 0 or ((.[0] | has("user_id")) and (.[0] | has("personal_days"))))' "$response_file" >/dev/null; then
+            echo "::error::PostgREST projection response shape is invalid; response body withheld."
+            exit 1
+          fi
+          echo "PostgREST projection accepted and response shape verified."
       - name: R386 isolated PostgreSQL 17 concurrency and persistence proof
         if: startsWith(github.head_ref, 'foundation/r386-')
         run: bash tools/data-foundation/r386/run-isolated-ci.sh
