@@ -2,7 +2,7 @@
 // Not imported by the production composition; no Auth fixture or managed RPC.
 import {randomUUID} from "node:crypto";
 import {evaluateR386PersonalFoundationCandidate,evaluateR386InitializationCandidate} from "../../../apps/noor-personal/dist/index.js";
-import {executeReceiptCandidate} from "./receipt-bridge.mjs";
+import {executeReceiptCandidate,commandFingerprints,checkReceipt} from "./receipt-bridge.mjs";
 import {createPersistentSaveAdapter} from "./s3-persistent-adapter.mjs";
 import {canonicalJson} from "./shadow-transition.mjs";
 const readOnly=scope=>Object.freeze({snapshot:scope.snapshot,locations:scope.locations,prayerPolicies:scope.prayerPolicies,transaction:{async runInTransaction(){throw Error("R386_READ_SCOPE_WRITE");}}});
@@ -50,6 +50,15 @@ export function createR386RuntimeSaveCandidate({database,keys,activeKeyId,clock,
  return Object.freeze({
   run(input){
    return execute({...input,evaluate:state=>evaluateR386PersonalFoundationCandidate(input.ownerId,state,input.evaluate)});
+  },
+  async inspectReceipt({trustedNoorSessionId,ownerId,requestId,command}){
+   try{
+    const {fingerprints}=commandFingerprints({owner:ownerId,requestId,command,keys,activeKeyId});
+    const prior=await scopedDatabase(trustedNoorSessionId,ownerId).lookup(ownerId,requestId);
+    if(prior===null)return {status:503};
+    checkReceipt(prior,fingerprints);
+    return {status:204};
+   }catch{return {status:503};}
   },
   openRead({trustedNoorSessionId,ownerId}){
    return openR386CandidateReadScope(scopedDatabase(trustedNoorSessionId,ownerId),ownerId);

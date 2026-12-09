@@ -357,7 +357,7 @@ export function fetchLatestNoorPersonalWorkspaceAfterConflict(fetcher:typeof fet
   invalidateNoorPersonalReads(fetcher);
   return fetchNoorPersonalWorkspace(fetcher);
 }
-export type NoorPersonalCommandReply = Readonly<{kind:NoorPersonalCommandResult;workspace?:unknown;executions?:unknown;personalDayId?:string|null;materializationRequired?:boolean}>;
+export type NoorPersonalCommandReply = Readonly<{kind:NoorPersonalCommandResult;workspace?:unknown;executions?:unknown;personalDayId?:string|null;materializationRequired?:boolean;rejectionStatus?:400|401|403|405|413|415}>;
 export type R386CommandIntent=Readonly<{requestId:string|null;body:string;requiresAtomic:boolean}>;
 // Prepare once per explicit logical intent, not per fetch. Crypto is available
 // on secure origins; preserve compatibility for legacy insecure test origins.
@@ -366,6 +366,20 @@ export function createR386CommandIntent(command:NoorPersonalCommandInput,fetcher
 }
 export function sendR386CommandIntentRaw(intent:R386CommandIntent,fetcher:typeof fetch=fetch,signal?:AbortSignal):Promise<Response>{
  return fetcher("/api/noor/personal/command",{method:"POST",credentials:"same-origin",cache:"no-store",headers:{"Content-Type":"application/json",...(intent.requestId?{"X-Noor-Request-Id":intent.requestId}:{}),...(intent.requiresAtomic?{"X-Noor-Require-Atomic-Save":"r386"}:{})},body:intent.body,...(signal?{signal}:{})});
+}
+export type R386ReceiptCheck="acknowledged"|"session-required"|"forbidden"|"unconfirmed";
+export function inspectR386CommandReceipt(intent:R386CommandIntent,fetcher:typeof fetch=fetch,timeoutMs=12000):Promise<R386ReceiptCheck>{
+ if(!intent.requiresAtomic||!intent.requestId||!/^client-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(intent.requestId))return Promise.resolve("unconfirmed");
+ return withNoorDeadline<R386ReceiptCheck>(timeoutMs,async signal=>{
+  try{
+   const response=await fetcher("/api/noor/personal/command-receipt",{method:"POST",credentials:"same-origin",cache:"no-store",redirect:"error",headers:{"Content-Type":"application/json","X-Noor-Request-Id":intent.requestId!,"X-Noor-Require-Atomic-Save":"r386"},body:intent.body,signal});
+   if(signal.aborted)return "unconfirmed";
+   if(response.status===204&&response.headers.get("X-Noor-Receipt-Check")==="r386")return "acknowledged";
+   if(response.status===401)return "session-required";
+   if(response.status===403)return "forbidden";
+   return "unconfirmed";
+  }catch{return "unconfirmed";}
+ },()=>"unconfirmed");
 }
 export async function sendR386CommandIntent(intent:R386CommandIntent,fetcher:typeof fetch=fetch,timeoutMs?:number):Promise<NoorPersonalCommandReply>{
  let acknowledged=false;
@@ -381,6 +395,8 @@ export async function sendR386CommandIntent(intent:R386CommandIntent,fetcher:typ
    try{const body:unknown=await response.json();if(signal?.aborted)return {kind:"success"};if(isRecord(body)&&isWorkspace(body.workspace)&&Array.isArray(body.executions)&&(body.personalDayId===null||typeof body.personalDayId==="string")&&typeof body.materializationRequired==="boolean")return {kind:"success",workspace:body.workspace,executions:body.executions,personalDayId:body.personalDayId,materializationRequired:body.materializationRequired};}catch{}
    return {kind:"success"};
   }
+  // A rejection describes this attempt, not an earlier ambiguous commit.
+  if(response.status===400||response.status===401||response.status===403||response.status===405||response.status===413||response.status===415)return {kind:"unavailable",rejectionStatus:response.status};
   return {kind:response.status===409?"conflict":"unavailable"};
  }catch{return {kind:acknowledged?"success":"unavailable"};}
  };
