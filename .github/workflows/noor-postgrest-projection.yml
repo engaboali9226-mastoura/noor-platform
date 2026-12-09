@@ -1,0 +1,48 @@
+name: Noor PostgREST projection integration
+
+on:
+  pull_request:
+    branches:
+      - product/noor-personal-mvp
+    paths:
+      - ".github/workflows/noor-postgrest-projection.yml"
+      - "apps/**"
+      - "packages/**"
+      - "tools/**"
+
+jobs:
+  postgrest-projection:
+    name: Verify narrow Foundation projection against production Supabase
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate PostgREST JSON projection
+        env:
+          SUPABASE_URL: https://lahazuxgkgxtubrzkmls.supabase.co
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${SUPABASE_SERVICE_ROLE_KEY}" ]; then
+            echo "::error::Required repository Actions secret SUPABASE_SERVICE_ROLE_KEY is not configured."
+            exit 1
+          fi
+          response_file="$(mktemp)"
+          trap 'rm -f "$response_file"' EXIT
+          status="$(curl --silent --show-error --output "$response_file" --write-out '%{http_code}' \
+            --get "${SUPABASE_URL}/rest/v1/noor_personal_foundations" \
+            --data-urlencode 'select=user_id,personal_days:state->personalDays' \
+            --data-urlencode 'limit=1' \
+            --header "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+            --header "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+            --header 'Accept: application/json')"
+          if [ "$status" != "200" ]; then
+            echo "::error::PostgREST projection request returned HTTP $status."
+            cat "$response_file"
+            exit 1
+          fi
+          if ! jq -e 'type == "array" and (length == 0 or ((.[0] | has("user_id")) and (.[0] | has("personal_days"))))' "$response_file" >/dev/null; then
+            echo "::error::PostgREST returned an unexpected projection shape."
+            cat "$response_file"
+            exit 1
+          fi
+          echo "PostgREST projection accepted; response shape verified. Response body and credentials were not printed."
