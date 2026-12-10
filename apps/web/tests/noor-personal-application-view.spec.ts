@@ -994,16 +994,17 @@ test("N7 mounted recovery waits for pending save",async()=>{
  Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>"visible"});
  const body={...today.today,workspace:workspace.workspace};
  const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status,headers:{"content-type":"application/json","X-Noor-Atomic-Save":"r386"}});
- globalThis.fetch=async(url)=>{const path=String(url);if(path==="/api/noor/personal/today"){reads++;return json(body);}if(path.includes("/command")){commandStarted=true;return new Promise<Response>(r=>{rejectSave=r;});}return json({current:{temperature_2m:29}});};
+ globalThis.fetch=async(url)=>{const path=String(url);if(path==="/api/noor/personal/today"){reads++;return json(body);}if(path==="/api/noor/personal/command-receipt")return json({},503);if(path==="/api/noor/personal/command"){commandStarted=true;return new Promise<Response>(r=>{rejectSave=r;});}return json({current:{temperature_2m:29}});};
  try{
   await fetchNoorPersonalToday();
   await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:today,initialWorkspace:workspace})));
+  await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"outbox hydration before new saves");
   await act(async()=>t.container.querySelector<HTMLInputElement>('input[aria-label="إتمام عادة المشي اليوم"]')!.click());
   await act(async()=>t.dom.window.dispatchEvent(new t.dom.window.Event("online")));
   await act(async()=>waitForCondition(()=>commandStarted,"write-ahead save should reach the pending network request"));
   assert.equal(reads,1);
   await act(async()=>rejectSave(json({},503)));
-  assert.equal(reads,2);
+  await waitForCondition(()=>reads===2,"deferred projection read starts after the save settles");
   assert.ok(t.container.querySelector('.np-failed-save'));
  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
 });
@@ -1024,6 +1025,7 @@ for(const atomic of [false,true])test(`N3 latest cancel survives failed predeces
  try{
   if(atomic)await fetchNoorPersonalToday();
   await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:today,initialWorkspace:workspace})));
+  if(atomic)await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"outbox hydration before new saves");
   await act(async()=>checkbox().click());
   await act(async()=>checkbox().click());
   await act(async()=>waitForCondition(()=>requests.length===1,"atomic write should dispatch after IndexedDB commit"));
@@ -1168,6 +1170,7 @@ test("N3 new choice after lone uncertain atomic completion retains original rece
  try{
   await fetchNoorPersonalToday();
   await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:today,initialWorkspace:workspace})));
+  await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"outbox hydration before new saves");
   await act(async()=>check().click());
   await act(async()=>waitForCondition(()=>requests.length===1,"first atomic completion should dispatch after local persistence"));
   await act(async()=>requests[0]!.resolve(new Response('{}',{status:503})));
@@ -1218,6 +1221,7 @@ test("N3 uncertain prayer receipt cannot be replaced by another choice",async()=
  try{
   await fetchNoorPersonalToday();
   await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult,initialWorkspace:input})));
+  await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"outbox hydration before new saves");
   await act(async()=>choice().click());await click('جماعة بعد وقتها بعذر');await click('حفظ الأداء');
   await act(async()=>waitForCondition(()=>requests.length===1,"prayer command should dispatch after local persistence"));
   assert.equal(requests.length,1);assert.ok(requests[0]!.id);

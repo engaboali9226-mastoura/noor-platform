@@ -85,7 +85,10 @@ test("R410 application path persists the exact atomic intent before network disp
   assert.match(dispatch, /if\(attempt\.command\.type==="set-execution-completed"\)\{[\s\S]*?rejectedFirstCompletion=!wasAttempted&&\(reply\.kind==="conflict"\|\|reply\.rejectionStatus!==undefined\);/u);
   assert.match(dispatch, /if\(rejectedFirstCompletion\)\{[\s\S]*?try\{\s*await deleteNoorDurableOutboxEntry\(durableOwner,entryId\)/u);
   assert.match(dispatch, /if\(ok\)\{\s*try\{\s*await deleteNoorDurableOutboxEntry\(durableOwner,entryId\)/u);
-  assert.match(dispatch, /ownerRef\.current!==durableOwner/u, "owner switch must fence the dispatch");
+  const fenced = dispatch.indexOf("if(!current())return false;", persist);
+  assert.ok(fenced > persist && fenced < send, "recheck the owner after persistence and before dispatch");
+  assert.match(dispatch, /isDurableOwnerCurrent\(durableOwner,generation\)/u);
+  assert.match(source, /ownerRef\.current===owner&&receiptOwnerGeneration\.current===generation/u);
   assert.match(dispatch, /!isNoorDurableOutboxCommand\(attempt\?\.command\)/u, "sensitive and non-allow-listed commands must bypass generic outbox persistence");
 });
 
