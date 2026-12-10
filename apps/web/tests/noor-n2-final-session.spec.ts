@@ -145,6 +145,7 @@ for(const mode of ["dirty","receipt-401","receipt-403","projection-401","project
  const waitAsync=async(predicate:()=>Promise<boolean>,label:string)=>{const deadline=Date.now()+8000;while(Date.now()<deadline){if(await predicate())return;await new Promise(r=>setTimeout(r,10));}assert.fail(label);};
  try{
   await fetchNoorPersonalToday();await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:data,initialWorkspace:w})));
+  await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"outbox hydration before new saves");
   await act(async()=>checkbox("المشي").click());await waitAsync(async()=>writes.length===1&&(await entries()).length===1&&!!verify()&&!verify()!.disabled,"original ambiguous save missing");
   const before=reads;
   if(mode==="dirty"){

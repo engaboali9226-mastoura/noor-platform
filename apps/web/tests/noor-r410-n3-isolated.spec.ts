@@ -105,7 +105,7 @@ test("R410 keeps an uncertain atomic completion encrypted locally and never auto
   const requests: { command: unknown; id: string | null; resolve: (response: Response) => void }[] = [];
   const headers = { "content-type": "application/json", "X-Noor-Atomic-Save": "r386" };
   globalThis.fetch = async (url, init) => {
-    if (String(url).includes("/api/noor/personal/command")) {
+    if (String(url) === "/api/noor/personal/command") {
       return new Promise<Response>(resolve => requests.push({
         command: JSON.parse(String(init?.body)),
         id: new Headers(init?.headers).get("X-Noor-Request-Id"),
@@ -120,6 +120,7 @@ test("R410 keeps an uncertain atomic completion encrypted locally and never auto
   try {
     await fetchNoorPersonalToday();
     await act(async () => root.render(createElement(NoorPersonalApplicationView, { initialResult: today, initialWorkspace: workspace })));
+    await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"outbox hydration before new saves");
     const checkbox = t.container.querySelector<HTMLInputElement>('[aria-label="إتمام عادة المشي اليوم"]');
     assert.ok(checkbox, "habit completion control should be mounted");
     act(() => checkbox.click());
@@ -131,12 +132,13 @@ test("R410 keeps an uncertain atomic completion encrypted locally and never auto
     assert.equal(beforeAck[0]!.body, JSON.stringify(requests[0]!.command));
     act(() => requests[0]!.resolve(new Response("{}", { status: 503 })));
     await waitForCondition(() => !!t.container.querySelector('[data-testid="r410-durable-recovery-review"]'), "uncertain write should remain visible for recovery review");
+    await waitForCondition(()=>[...t.container.querySelectorAll("button")].some(button=>button.textContent==="تحقق من إيصال الحفظ"),"mounted failure exposes receipt verification");
     const afterFailure = await listNoorDurableOutboxEntries("user", t.indexedDB);
     assert.equal(afterFailure.length, 1, "ambiguous response must not delete the durable entry");
     assert.equal(afterFailure[0]!.requestId, requests[0]!.id);
     assert.equal(afterFailure[0]!.body, JSON.stringify(requests[0]!.command));
     assert.equal(requests.length, 1, "uncertain write must never be automatically replayed");
-    assert.equal(t.container.querySelector('[data-testid="r410-durable-recovery-review"]')?.querySelector("button"), null, "recovery notice must not expose an unsafe retry control");
+    assert.ok(!t.container.querySelector('[data-testid="r410-durable-recovery-review"] button'), "mounted failures use their existing receipt control");
   } finally {
     await act(async () => root.unmount());
     t.restore();

@@ -117,6 +117,7 @@ for(const status of [403,409])test(`N2 first definitive rejection ${status} remo
  const waitAsync=async(predicate:()=>Promise<boolean>,label:string)=>{const deadline=Date.now()+7000;while(Date.now()<deadline){if(await predicate())return;await new Promise(r=>setTimeout(r,10));}assert.fail(label);};
  try{
   await fetchNoorPersonalToday();await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:today,initialWorkspace:w})));
+  await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"outbox hydration before new saves");
   await act(async()=>checkbox().click());await waitAsync(async()=>requests.length===1&&(await entries()).length===1,"initial durable command missing");
   await act(async()=>requests[0]!.resolve(new Response(null,{status})));
   await waitAsync(async()=>(await entries()).length===0&&!!button("إعادة المحاولة"),"definitive rejection must settle original outbox");
@@ -143,6 +144,7 @@ for(const status of [403,409])test(`N2 rejection ${status} after earlier ambigui
  const waitAsync=async(predicate:()=>Promise<boolean>,label:string)=>{const deadline=Date.now()+7000;while(Date.now()<deadline){if(await predicate())return;await new Promise(r=>setTimeout(r,10));}assert.fail(label);};
  try{
   await fetchNoorPersonalToday();await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:today,initialWorkspace:w})));
+  await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"outbox hydration before new saves");
   await act(async()=>checkbox().click());await waitAsync(async()=>requests.length===1,"initial command missing");committed=true;
   await act(async()=>requests[0]!.resolve(new Response(null,{status:503})));await waitAsync(async()=>!!button("إعادة المحاولة")&&(await entries()).length===1,"ambiguous command missing");
   await act(async()=>button("إعادة المحاولة")!.click());await waitAsync(async()=>requests.length===2,"explicit retry missing");
@@ -171,6 +173,7 @@ test("N2 explicit verification settles predecessor without sending latest cancel
  const waitAsync=async(predicate:()=>Promise<boolean>,label:string)=>{const deadline=Date.now()+7000;while(Date.now()<deadline){if(await predicate())return;await new Promise(r=>setTimeout(r,10));}assert.fail(label);};
  try{
   await fetchNoorPersonalToday();await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:today,initialWorkspace:w})));
+  await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"outbox hydration before new saves");
   await act(async()=>checkbox().click());await act(async()=>checkbox().click());await waitAsync(async()=>requests.length===1,"predecessor must dispatch alone");committed=true;
   await act(async()=>requests[0]!.resolve(new Response(null,{status:503})));await waitAsync(async()=>!!button("تحقق من إيصال الحفظ")&&!button("تحقق من إيصال الحفظ")!.disabled&&(await entries()).length===1,"predecessor verification unavailable");
   await act(async()=>button("تحقق من إيصال الحفظ")!.click());await waitAsync(async()=>(await entries()).length===0&&!!button("إعادة المحاولة")&&!button("تحقق من إيصال الحفظ"),"predecessor must settle and preserve latest choice");

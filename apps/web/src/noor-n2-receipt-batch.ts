@@ -46,3 +46,23 @@ export function receiptDisposition(result:CheckResult,status:string|undefined,st
  if(candidate.latest&&(candidate.latest.completed!==candidate.command.completed||candidate.latestHasBeforeSave))return 'retain-latest-choice';
  return 'clear-confirmed';
 }
+
+/** Reconstruct only a completion intent from an authenticated, decrypted v1 entry. */
+export function persistedCompletionCandidate(entry:Candidate['entry'] & Readonly<{version:number;createdAt:string}>,owner:string):Candidate|null{
+ if(entry.version!==1||!Number.isFinite(Date.parse(entry.createdAt)))return null;
+ try{
+  const command=JSON.parse(entry.body) as Completion;
+  if(!command||typeof command.executionId!=='string'||!command.executionId||JSON.stringify(command)!==entry.body)return null;
+  const candidate:Candidate={owner,entry,command,intent:{requestId:entry.requestId,body:entry.body,requiresAtomic:true}};
+  return eligibleReceipt(candidate,owner)?candidate:null;
+ }catch{return null;}
+}
+/** Select the exact canonical execution, never a recovery-bonus or an inferred match. */
+export function persistedCompletionProjection(id:string,todayDate:string|null,today:readonly Readonly<{id:string;kind:string;status:string}>[],history:readonly Readonly<{id:string;kind:string;status:string;date:string;recoveryBonus?:boolean;nonAchievement?:boolean}>[]){
+ const current=today.filter(row=>row.id===id);
+ const past=todayDate?history.filter(row=>row.id===id&&row.date<todayDate&&!row.recoveryBonus&&!row.nonAchievement):[];
+ const exact=[...current,...past];
+ if(exact.length!==1)return undefined;
+ const row=exact[0]!;
+ return row.kind==='Task'||row.kind==='Habit'?{kind:row.kind,status:row.status}:undefined;
+}
