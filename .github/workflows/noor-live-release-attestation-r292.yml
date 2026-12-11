@@ -23,7 +23,7 @@ jobs:
       - name: Await verified published SHA without account access
         env:
           EXPECTED_SHA: ${{ github.sha }}
-          ORIGIN: https://noor-personal.onrender.com
+          ORIGIN: https://noor-platform-rc3o.onrender.com
         shell: bash
         run: |
           set -euo pipefail
