@@ -83,6 +83,7 @@ export function createNoorPrivilegedSupabaseClient<
 >(
   configuration:
     NoorPrivilegedSupabaseClientConfiguration,
+  request?: typeof fetch,
 ): SupabaseClient<Database> {
   if (
     typeof configuration !== "object"
@@ -112,6 +113,7 @@ export function createNoorPrivilegedSupabaseClient<
     supabaseUrl,
     supabaseServiceRoleKey,
     {
+      ...(request === undefined ? {} : { global: { fetch: request } }),
       auth: {
         autoRefreshToken:
           false,

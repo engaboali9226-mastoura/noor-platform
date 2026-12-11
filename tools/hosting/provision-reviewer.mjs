@@ -7,7 +7,7 @@
  */
 import {createClient} from '@supabase/supabase-js';
 
-export async function provisionReviewerAuthOnce(env=process.env){
+export async function provisionReviewerAuthOnce(env=process.env,request){
   if(env.NOOR_REVIEWER_CREATE_ONCE!=='YES')return 'disabled';
   const email=env.NOOR_REVIEWER_EMAIL?.trim().toLowerCase();
   const password=env.NOOR_REVIEWER_PASSWORD;
@@ -18,7 +18,8 @@ export async function provisionReviewerAuthOnce(env=process.env){
     ||typeof url!=='string'||!url.startsWith('https://')
     ||typeof serviceRoleKey!=='string'||!serviceRoleKey
     ||typeof publishableKey!=='string'||!publishableKey)throw Error('REVIEWER_BOOTSTRAP_CONFIGURATION_INVALID');
-  const admin=createClient(url,serviceRoleKey,{auth:{autoRefreshToken:false,persistSession:false,detectSessionInUrl:false}});
+  const options={auth:{autoRefreshToken:false,persistSession:false,detectSessionInUrl:false},...(request===undefined?{}:{global:{fetch:request}})};
+  const admin=createClient(url,serviceRoleKey,options);
   const {data:users,error:listError}=await admin.auth.admin.listUsers({page:1,perPage:100});
   if(listError||!Array.isArray(users?.users))throw Error('REVIEWER_ADMIN_LOOKUP_FAILED');
   const matches=users.users.filter(user=>user.email?.toLowerCase()===email);
@@ -35,7 +36,7 @@ export async function provisionReviewerAuthOnce(env=process.env){
     target=response.data.user;
   }
   if(target.app_metadata?.noor_demo_reviewer!==true)throw Error('REVIEWER_MARKER_MISSING');
-  const browserClient=createClient(url,publishableKey,{auth:{autoRefreshToken:false,persistSession:false,detectSessionInUrl:false}});
+  const browserClient=createClient(url,publishableKey,options);
   const check=await browserClient.auth.signInWithPassword({email,password});
   if(check.error||!check.data?.session||check.data.user?.id!==target.id)throw Error('REVIEWER_AUTH_SIGNIN_VERIFICATION_FAILED');
   await browserClient.auth.signOut();

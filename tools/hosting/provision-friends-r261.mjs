@@ -13,7 +13,7 @@ const specs=Object.freeze([
   {key:'noor',email:'noor@noor.com',passwordKey:'NOOR_FRIEND_NOOR_PASSWORD',shared:true},
 ]);
 
-export async function provisionFriendsOnce(env=process.env){
+export async function provisionFriendsOnce(env=process.env,request){
   if(env.NOOR_INVITE_CREATE_ONCE!=='YES') return 'disabled';
   const url=env.SUPABASE_URL;
   const serviceRoleKey=env.SUPABASE_SERVICE_ROLE_KEY;
@@ -24,7 +24,8 @@ export async function provisionFriendsOnce(env=process.env){
   const passwords=specs.map(s=>env[s.passwordKey]);
   if(passwords.some(p=>typeof p!=='string'||p.length<6)||
      new Set(passwords).size!==specs.length)throw Error('FRIENDS_PASSWORD_CONFIG_INVALID');
-  const admin=createClient(url,serviceRoleKey,{auth:{autoRefreshToken:false,persistSession:false,detectSessionInUrl:false}});
+  const options={auth:{autoRefreshToken:false,persistSession:false,detectSessionInUrl:false},...(request===undefined?{}:{global:{fetch:request}})};
+  const admin=createClient(url,serviceRoleKey,options);
   const {data,error}=await admin.auth.admin.listUsers({page:1,perPage:100});
   if(error||!Array.isArray(data?.users)||data.users.length>=100)throw Error('FRIENDS_ADMIN_LOOKUP_FAILED');
   // Prevent adopting any unrelated existing identity.
@@ -34,7 +35,7 @@ export async function provisionFriendsOnce(env=process.env){
     if(matches[0]&&(matches[0].app_metadata?.noor_demo_reviewer!==true||
        matches[0].app_metadata?.noor_invite_key!==s.key))throw Error('FRIENDS_IDENTITY_ALREADY_OCCUPIED');
   }
-  const publicAuth=createClient(url,publishableKey,{auth:{autoRefreshToken:false,persistSession:false,detectSessionInUrl:false}});
+  const publicAuth=createClient(url,publishableKey,options);
   const statuses=[];
   for(const s of specs){
     const password=env[s.passwordKey];

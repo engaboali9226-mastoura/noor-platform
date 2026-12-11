@@ -567,6 +567,8 @@ export function createPrivilegedPlatformRuntimeHost(
   configuration:
     NoorProductionRuntimeConfiguration,
   isolatedG1?: Readonly<{ captureOriginatingAuthSessionId: true; hostedR386?:true; atomicSaveCandidate?:R386AtomicSaveCandidate; schedulerSaveCandidate?:R386SchedulerSaveCandidate }>,
+  privilegedFetch?: typeof fetch,
+  jwksFetch?: typeof fetch,
 ): PrivilegedPlatformRuntimeHost {
   if(isolatedG1?.atomicSaveCandidate||isolatedG1?.schedulerSaveCandidate){
     const url=new URL(configuration.supabaseUrl);
@@ -583,6 +585,7 @@ export function createPrivilegedPlatformRuntimeHost(
       NoorAuthenticationAccountLinkageDatabase
     >(
       configuration,
+      privilegedFetch,
     );
 
   const sessionClient =
@@ -590,6 +593,7 @@ export function createPrivilegedPlatformRuntimeHost(
       NoorSessionDatabase
     >(
       configuration,
+      privilegedFetch,
     );
 
   const entitlementClient =
@@ -597,6 +601,7 @@ export function createPrivilegedPlatformRuntimeHost(
       NoorEntitlementDatabase
     >(
       configuration,
+      privilegedFetch,
     );
 
   const accountUserClient =
@@ -604,6 +609,7 @@ export function createPrivilegedPlatformRuntimeHost(
       NoorAuthenticationAccountUserDatabase
     >(
       configuration,
+      privilegedFetch,
     );
 
   const personalFoundationClient =
@@ -611,6 +617,7 @@ export function createPrivilegedPlatformRuntimeHost(
       NoorPersonalFoundationDatabase
     >(
       configuration,
+      privilegedFetch,
     );
 
   const linkageResolver =
@@ -630,6 +637,7 @@ export function createPrivilegedPlatformRuntimeHost(
           configuration.expectedAlgorithm,
       },
       linkageResolver,
+      jwksFetch,
     );
 
   const clock =
@@ -701,15 +709,15 @@ export function createPrivilegedPlatformRuntimeHost(
     : undefined;
   const journalStore = journalKeyRing
     ? new SupabasePostgresPrivateJournalStoreR221(
-        createNoorPrivilegedSupabaseClient<NoorPrivateJournalDatabaseR221>(configuration),
+        createNoorPrivilegedSupabaseClient<NoorPrivateJournalDatabaseR221>(configuration, privilegedFetch),
       ) : undefined;
 
   return new DefaultPrivilegedPlatformRuntimeHost(
     root,
     personalPersistence,
     accountUserResolver,
-    createNoorPrivilegedSupabaseClient<NoorWorkTeacherDatabaseR264>(configuration),
-    createNoorPrivilegedSupabaseClient<NoorAdminDatabaseR316>(configuration),
+    createNoorPrivilegedSupabaseClient<NoorWorkTeacherDatabaseR264>(configuration, privilegedFetch),
+    createNoorPrivilegedSupabaseClient<NoorAdminDatabaseR316>(configuration, privilegedFetch),
     configuration.expectedIssuer,configuration.expectedAudience,
     journalStore,
     journalKeyRing,

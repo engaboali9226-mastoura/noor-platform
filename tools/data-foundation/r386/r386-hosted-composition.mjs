@@ -3,6 +3,7 @@ import {Pool} from "pg";
 import {createNoorR386G1SqlCommitAdapter} from "../../../apps/noor-runtime/dist/noor-r386-g1-sql-commit-adapter.js";
 import {createR386RuntimeSaveCandidate} from "./s3-runtime-coordinator.mjs";
 import {createR386ScheduledSaveCandidate} from "./g234-scheduler-candidate.mjs";
+import {createMeter} from "./egress-meter.mjs";
 const fail=()=>{throw Error("R386_HOSTED_CONFIGURATION_DENIED")};
 const token=/^[A-Za-z0-9_-]{1,128}$/u;
 function keyring(env){
@@ -28,8 +29,8 @@ export async function createR386HostedComposition(env=process.env,{local=false}=
  if(env.NOOR_R386_RUNTIME===undefined||env.NOOR_R386_RUNTIME==="disabled")return undefined;
  if(env.NOOR_R386_RUNTIME!=="enabled")fail();
  const {keys,activeKeyId}=keyring(env);
- let writer,scheduler;
- const close=async()=>{await Promise.allSettled([writer?.end(),scheduler?.end()])};
+ let writer,scheduler,meter;
+ const close=async()=>{try{await Promise.allSettled([writer?.end(),scheduler?.end()])}finally{try{meter?.close()}catch{/* measurement is fail-open */}}};
  try{
   writer=connection(env.NOOR_R386_WRITER_DATABASE_URL,local);
   scheduler=connection(env.NOOR_R386_SCHEDULER_DATABASE_URL,local);
@@ -48,9 +49,10 @@ export async function createR386HostedComposition(env=process.env,{local=false}=
    const readiness=await read("SELECT noor_r386_candidate.g234_runtime_readiness() AS value");
    if(readiness?.active!==true||!Array.isArray(readiness.keyIds)||readiness.keyIds.some(id=>!keys.has(id)))fail();
   }
-  const adapter=createNoorR386G1SqlCommitAdapter({pool:writer,expectedSqlRole:"noor_r386_g1_writer"});
+  try{meter=createMeter({emit:event=>console.log(JSON.stringify(event))})}catch{/* measurement is fail-open */}
+  const adapter=createNoorR386G1SqlCommitAdapter({pool:writer,expectedSqlRole:"noor_r386_g1_writer",meter});
   const atomic=createR386RuntimeSaveCandidate({database:null,keys,activeKeyId,clock:{now:()=>new Date().toISOString()},sqlCommit:adapter});
-  const scheduled=createR386ScheduledSaveCandidate({pool:scheduler,keys,activeKeyId});
+  const scheduled=createR386ScheduledSaveCandidate({pool:scheduler,keys,activeKeyId,meter});
   return {close,options:Object.freeze({captureOriginatingAuthSessionId:true,...(local?{}:{hostedR386:true}),
    atomicSaveCandidate:Object.freeze({...atomic,async useForOwner({trustedNoorSessionId,ownerId}){
     const answer=await wr("SELECT noor_r386_candidate.g234_session_cohort($1,$2) AS value",[trustedNoorSessionId,ownerId]);

@@ -1960,3 +1960,23 @@ test("G1 captures signed originating session only when explicitly enabled", asyn
     await assert.rejects(verifier.verify(invalid), InvalidCredentialsError);
   });
 });
+
+test("Q2 injected JWKS transport preserves signature verification and cache reuse", async () => {
+  const key = await createKey("key-1");
+  const proof = await issueToken(key.privateKey);
+  const resolver = new RecordingResolver(() => linkage("account-1", "user-1"));
+  const transport = jwksFetch([{ keys: [key.publicJwk] }]);
+  let requests = 0;
+  const verifier = new SupabaseAuthenticationVerifier({
+    expectedIssuer: ISSUER,
+    expectedAudience: AUDIENCE,
+    expectedAlgorithm: "ES256",
+  }, resolver, (input, init) => {
+    requests++;
+    return transport.fetcher(input, init);
+  });
+  await verifier.verify(proof);
+  await verifier.verify(proof);
+  assert.equal(requests, 1);
+  assert.equal(resolver.identities.length, 2);
+});
