@@ -1,0 +1,28 @@
+previews:
+  generation: 'off'
+services:
+  - type: web
+    runtime: node
+    name: noor-platform
+    repo: https://github.com/engaboali9226-mastoura/noor-platform
+    branch: product/noor-personal-mvp
+    region: singapore
+    plan: free
+    autoDeployTrigger: 'off'
+    healthCheckPath: /healthz
+    buildCommand: >-
+      expected=c7651ac0c0dfed56554c91a105e882d591c7692c;
+      test "${RENDER_GIT_COMMIT:-}" = "$expected" &&
+      head=$(git rev-parse --verify HEAD) &&
+      test "$head" = "$expected" &&
+      npm ci --include=dev &&
+      node tools/hosting/serve-noor.mjs --check-build-env &&
+      npm run build &&
+      npm run test:hosting
+    startCommand: >-
+      test "${RENDER_GIT_COMMIT:-}" = c7651ac0c0dfed56554c91a105e882d591c7692c &&
+      exec node tools/hosting/serve-noor.mjs
+    envVars:
+      - fromGroup: noor-platform-runtime
+      - key: SKIP_INSTALL_DEPS
+        value: 'true'
