@@ -1,6 +1,8 @@
 import http from 'node:http';
 import {createHistoryEngine} from './noor-history-r381.mjs';
 import {createUsernameLogin,createUsernameLoginHandler} from './noor-username-login.mjs';
+import {createHttpMeter} from './http-meter.mjs';
+import {createMeasuredSupabaseFetch} from './supabase-http-meter.mjs';
 import {readFile,realpath,stat} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -119,27 +121,34 @@ async function main(){
  const config=readNoorProductionRuntimeConfigurationFromEnvironment();
  const composition=process.env.NOOR_R386_RUNTIME===undefined||process.env.NOOR_R386_RUNTIME==="disabled"?undefined:
    await (await import('../data-foundation/r386/r386-hosted-composition.mjs')).createR386HostedComposition(process.env);
- let runtime,server;
+ let runtime,server,httpMeter,privilegedFetch;
+ const closeHttpMeter=()=>{try{httpMeter?.close()}catch{/* measurement is fail-open */}};
  try{
-  const host=createPrivilegedPlatformRuntimeHost(config,composition?.options);
+  httpMeter=createHttpMeter({emit:event=>console.log(JSON.stringify(event))});
+  privilegedFetch=createMeasuredSupabaseFetch({meter:httpMeter,origin:config.supabaseUrl,request:fetch.bind(globalThis)});
+ }catch{/* measurement is fail-open */}
+ const measured=lane=>{try{return httpMeter?.measure(lane)??fetch}catch{return fetch}};
+ try{
+  const host=createPrivilegedPlatformRuntimeHost(config,composition?.options,privilegedFetch,measured('jwks_http'));
   runtime=createPrivilegedTransportRuntime({host,httpConfiguration});
- }catch(error){await composition?.close();throw error;}
+ }catch(error){closeHttpMeter();await composition?.close();throw error;}
  try{
   await runtime.start();
   server=await createHostedWebServer({staticDirectory:path.join(ROOT,'apps/web/dist'),apiOrigin:'http://127.0.0.1:8787',publicOrigin:httpConfiguration.publicOrigin,usernameLogin:createUsernameLogin({
    url:process.env.SUPABASE_URL,
    serverKey:process.env.SUPABASE_SERVICE_ROLE_KEY,
    publishableKey:process.env.VITE_NOOR_SUPABASE_PUBLISHABLE_KEY,
-  }),releaseCommit:process.env.RENDER_GIT_COMMIT});
+   request:measured('login_http'),
+  }),historyDay:createHistoryEngine({request:measured('history_http')}),releaseCommit:process.env.RENDER_GIT_COMMIT});
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'0.0.0.0',resolve);});
- }catch(error){await runtime.shutdown().catch(()=>{});await composition?.close();throw error;}
- let stopping;const stop=()=>{stopping??=(async()=>{await new Promise(resolve=>server.close(resolve));try{await runtime.shutdown();}finally{await composition?.close();}})().catch(()=>{process.exitCode=1;});return stopping;};
+ }catch(error){try{await runtime.shutdown().catch(()=>{})}finally{closeHttpMeter();await composition?.close()}throw error;}
+ let stopping;const stop=()=>{stopping??=(async()=>{await new Promise(resolve=>server.close(resolve));try{await runtime.shutdown();}finally{closeHttpMeter();await composition?.close();}})().catch(()=>{process.exitCode=1;});return stopping;};
  process.once('SIGTERM',()=>{void stop();});process.once('SIGINT',()=>{void stop();});
  // Optional server-only reviewer bootstrap. Never interrupt the real site on failure.
  if(process.env.NOOR_REVIEWER_CREATE_ONCE==='YES'){
    try{
      const {provisionReviewerAuthOnce}=await import('./provision-reviewer.mjs');
-     const result=await provisionReviewerAuthOnce();
+     const result=await provisionReviewerAuthOnce(process.env,measured('provisioning_http'));
      console.log('NOOR_REVIEWER_AUTH_SETUP='+result);
    }catch(error){
      const known=new Set(['REVIEWER_BOOTSTRAP_CONFIGURATION_INVALID','REVIEWER_ADMIN_LOOKUP_FAILED','REVIEWER_EMAIL_AMBIGUOUS','REVIEWER_EMAIL_ALREADY_OCCUPIED','REVIEWER_AUTH_CREATION_FAILED','REVIEWER_MARKER_MISSING','REVIEWER_AUTH_SIGNIN_VERIFICATION_FAILED']);
@@ -151,7 +160,7 @@ async function main(){
  if(process.env.NOOR_INVITE_CREATE_ONCE==='YES'){
    try{
      const {provisionFriendsOnce}=await import('./provision-friends-r261.mjs');
-     const result=await provisionFriendsOnce();
+     const result=await provisionFriendsOnce(process.env,measured('provisioning_http'));
      console.log('NOOR_FRIENDS_PROVISION='+result);
    }catch(error){
      const messages=['FRIENDS_CONFIG_INVALID','FRIENDS_PASSWORD_CONFIG_INVALID','FRIENDS_ADMIN_LOOKUP_FAILED','FRIENDS_IDENTITY_AMBIGUOUS','FRIENDS_IDENTITY_ALREADY_OCCUPIED'];

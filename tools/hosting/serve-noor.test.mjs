@@ -4,6 +4,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import {createHttpMeter} from './http-meter.mjs';
+import {createMeasuredSupabaseFetch} from './supabase-http-meter.mjs';
 import {createHostedWebServer,validatePublicBuildEnvironment,publicReleaseCommit} from './serve-noor.mjs';
 async function listen(server){await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));return server.address().port;}
 async function close(server){await new Promise(resolve=>server.close(resolve));}
@@ -233,4 +235,62 @@ test('N1 scheduler RPC is accepted by PostgREST before a Render build can pass',
 
   assert.equal(error, null, error?.code ?? 'PostgREST scheduler projection request failed');
   assert.deepEqual(data, []);
+});
+
+test('Q2 measures actual Supabase SDK requests once without changing the transport', async () => {
+  const { createNoorPrivilegedSupabaseClient } = await import('../../packages/infrastructure/src/database/noor-privileged-supabase-client.ts');
+  const origin = 'https://supabase-q2.example.test';
+  const configuration = { supabaseUrl: origin, supabaseServiceRoleKey: 'q2-synthetic-key' };
+  const events = [];
+  const meter = createHttpMeter({ emit: event => events.push(event) });
+
+  async function exercise(measured) {
+    const requests = [];
+    const request = async (input, init) => {
+      requests.push({
+        url: String(input),
+        method: init.method,
+        headers: [...new Headers(init.headers)],
+        body: init.body,
+      });
+      return Response.json([]);
+    };
+    const client = createNoorPrivilegedSupabaseClient(
+      configuration,
+      measured ? createMeasuredSupabaseFetch({ meter, origin, request }) : request,
+    );
+    const projection = await client.rpc('noor_scheduler_personal_day_boundaries_n1', { p_now: null });
+    const read = await client.from('noor_personal_foundations').select('*', { head: true });
+    const insert = await client.from('noor_personal_foundations').insert({ value: 'نور' });
+    const update = await client.from('noor_personal_foundations').update({ value: 'نور' }).eq('id', 'synthetic');
+    const generic = await client.from('other').select('*');
+    return { requests, results: [projection, read, insert, update, generic] };
+  }
+
+  let baseline;
+  try {
+    baseline = await exercise(false);
+    assert.equal(baseline.requests.length, 5);
+    assert.ok(baseline.results.every(result => result.error === null));
+    assert.deepEqual(await exercise(true), baseline);
+  } finally {
+    meter.close();
+  }
+  assert.equal(events.length, 1);
+  const [{ source, unit, observedAt, intervalMs, quality, lanes }] = events;
+  assert.equal(source, 'hosted_http_fetch');
+  assert.equal(unit, 'logical_request_body_bytes');
+  assert.ok(Number.isFinite(Date.parse(observedAt)));
+  assert.equal(intervalMs, 900000);
+  assert.equal(quality, 'estimate');
+  assert.deepEqual(Object.fromEntries(Object.entries(lanes).map(([lane, row]) => [lane, row.attempts])), {
+    supabase_http: 1,
+    boundary_projection_http: 1,
+    legacy_foundation_read_http: 1,
+    legacy_foundation_write_http: 2,
+  });
+  assert.equal(lanes.legacy_foundation_write_http.outBytes,
+    baseline.requests.slice(2, 4).reduce((bytes, request) => bytes + Buffer.byteLength(request.body), 0));
+  assert.equal(lanes.legacy_foundation_write_http.inUnknown, 2);
+  assert.doesNotMatch(JSON.stringify(events), /noor_personal_foundations|synthetic|example\.test|نور/);
 });

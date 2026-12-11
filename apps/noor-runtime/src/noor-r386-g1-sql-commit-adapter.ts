@@ -81,10 +81,17 @@ function permittedInput(input: G1ReceiptCommitInput): boolean {
     && input.deleteRefs.every(value => typeof value === "string" && value.length <= 512);
 }
 
+type MeterLane = "interactive_commit" | "interactive_load" | "interactive_receipt_lookup" | "operational_save" | "operational_load";
+type MeterOutcome = "committed" | "replay" | "conflict" | "unknown" | "failed" | "ok";
+interface SqlLogicalMeter {
+  begin(lane: MeterLane, jsonParts: readonly string[]): (outcome: MeterOutcome) => void;
+}
+
 export function createNoorR386G1SqlCommitAdapter(
   input: Readonly<{
     pool: G1PostgresPool;
     expectedSqlRole: string;
+    meter?: SqlLogicalMeter;
   }>,
 ): Readonly<{
   commit(value: G1ReceiptCommitInput): Promise<G1ReceiptCommitResult>;
@@ -102,10 +109,24 @@ export function createNoorR386G1SqlCommitAdapter(
   const guarded = async <T>(
     trustedNoorSessionId: string,
     serverResolvedOwnerId: string,
-    work: (client: G1PostgresClient) => Promise<T>,
+    lane: MeterLane,
+    classify: (result: T) => MeterOutcome,
+    work: (query: G1PostgresClient["query"]) => Promise<T>,
   ): Promise<T> => {
     const client = await input.pool.connect();
     let started = false;
+    let commitSent = false;
+    let finish: ((outcome: MeterOutcome) => void) | undefined;
+    const record = (outcome: MeterOutcome) => { try { finish?.(outcome); } catch { /* measurement is fail-open */ } };
+    const query: G1PostgresClient["query"] = (sql, args) => {
+      try {
+        if (input.meter) {
+          const indices = lane === "interactive_commit" ? [5, 6, 9] : lane === "operational_save" ? [4] : [];
+          finish = input.meter.begin(lane, indices.map(i => args?.[i] as string));
+        }
+      } catch { /* measurement is fail-open */ }
+      return client.query(sql, args);
+    };
     // Until role verification and BEGIN are acknowledged, do not reuse the connection.
     let discard = true;
     try {
@@ -128,14 +149,17 @@ export function createNoorR386G1SqlCommitAdapter(
       discard = false;
       // Never split authorization and mutation into two SQL statements.
       // The role can execute the guarded wrappers but not raw S3 functions.
-      const result = await work(client);
+      const result = await work(query);
       // A failed COMMIT has an ambiguous outcome, even if a subsequent rollback succeeds.
       discard = true;
+      commitSent = true;
       await client.query("COMMIT");
       started = false;
       discard = false;
+      try { record(classify(result)); } catch { record("unknown"); }
       return result;
     } catch {
+      record(commitSent ? "unknown" : "failed");
       if (started) {
         try { await client.query("ROLLBACK"); } catch { discard = true; }
       }
@@ -150,8 +174,8 @@ export function createNoorR386G1SqlCommitAdapter(
       if (!validOperationalOwner(value)) {
         throw new Error("R386_G1_INVALID_OPERATIONAL_LOAD_INPUT");
       }
-      return guarded(value.trustedNoorSessionId, value.serverResolvedOwnerId, async client => {
-        const result = await client.query<{ loaded: unknown }>(
+      return guarded(value.trustedNoorSessionId, value.serverResolvedOwnerId, "operational_load", () => "ok", async query => {
+        const result = await query<{ loaded: unknown }>(
           "SELECT noor_r386_candidate.g1_authorized_operational_read($1,$2) AS loaded",
           [value.trustedNoorSessionId, value.serverResolvedOwnerId],
         );
@@ -179,8 +203,8 @@ export function createNoorR386G1SqlCommitAdapter(
         || value.state === null || typeof value.state !== "object" || Array.isArray(value.state)) {
         throw new Error("R386_G1_INVALID_OPERATIONAL_SAVE_INPUT");
       }
-      return guarded(value.trustedNoorSessionId, value.serverResolvedOwnerId, async client => {
-        const result = await client.query<{ saved: boolean }>(
+      return guarded(value.trustedNoorSessionId, value.serverResolvedOwnerId, "operational_save", (saved: boolean) => saved ? "committed" : "conflict", async query => {
+        const result = await query<{ saved: boolean }>(
           "SELECT noor_r386_candidate.g1_authorized_operational_save($1,$2,$3,$4,$5::jsonb) AS saved",
           [value.trustedNoorSessionId, value.serverResolvedOwnerId, value.expectedExists,
             value.expectedRevision, JSON.stringify(value.state)],
@@ -206,8 +230,8 @@ export function createNoorR386G1SqlCommitAdapter(
         || value.serverResolvedOwnerId.length > 512) {
         throw new Error("R386_G1_INVALID_LOAD_INPUT");
       }
-      return guarded(value.trustedNoorSessionId, value.serverResolvedOwnerId, async client => {
-        const response = await client.query<{ loaded: unknown }>(
+      return guarded(value.trustedNoorSessionId, value.serverResolvedOwnerId, "interactive_load", () => "ok", async query => {
+        const response = await query<{ loaded: unknown }>(
           "SELECT noor_r386_candidate.g1_authorized_load($1,$2) AS loaded",
           [value.trustedNoorSessionId, value.serverResolvedOwnerId],
         );
@@ -239,8 +263,8 @@ export function createNoorR386G1SqlCommitAdapter(
         || !/^[A-Za-z0-9_-]{1,128}$/u.test(value.requestId)) {
         throw new Error("R386_G1_INVALID_LOOKUP_INPUT");
       }
-      return guarded(value.trustedNoorSessionId, value.serverResolvedOwnerId, async client => {
-        const row = await client.query<{ receipt: unknown | null }>(
+      return guarded(value.trustedNoorSessionId, value.serverResolvedOwnerId, "interactive_receipt_lookup", () => "ok", async query => {
+        const row = await query<{ receipt: unknown | null }>(
           "SELECT noor_r386_candidate.g1_authorized_lookup($1,$2,$3) AS receipt",
           [value.trustedNoorSessionId, value.serverResolvedOwnerId, value.requestId],
         );
@@ -250,8 +274,8 @@ export function createNoorR386G1SqlCommitAdapter(
     },
     async commit(value: G1ReceiptCommitInput): Promise<G1ReceiptCommitResult> {
       if (!permittedInput(value)) throw new Error("R386_G1_INVALID_COMMIT_INPUT");
-      return guarded(value.trustedNoorSessionId, value.serverResolvedOwnerId, async client => {
-        const result = await client.query<{ outcome: G1ReceiptCommitResult }>(
+      return guarded(value.trustedNoorSessionId, value.serverResolvedOwnerId, "interactive_commit", (outcome: G1ReceiptCommitResult) => outcome.kind, async query => {
+        const result = await query<{ outcome: G1ReceiptCommitResult }>(
           "SELECT noor_r386_candidate.g1_authorized_commit("
           + "$1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9,$10::jsonb,$11::text[]) AS outcome",
           [

@@ -296,6 +296,7 @@ implements AuthenticationVerifier<string> {
       SupabaseAuthenticationVerifierConfiguration,
     linkageResolver:
       AuthenticationAccountLinkageResolver,
+    request?: typeof fetch,
   ) {
     if (
       typeof configuration !== "object"
@@ -342,7 +343,7 @@ implements AuthenticationVerifier<string> {
           cacheMaxAge:
             JWKS_CACHE_MAX_AGE_MS,
           [customFetch]: async (input, init) => {
-            const response = await fetch(input, init);
+            const response = await (request ?? fetch)(input, init);
             let jwksBodyValid: boolean | null = null;
             if (response.status === 200) {
               try {
