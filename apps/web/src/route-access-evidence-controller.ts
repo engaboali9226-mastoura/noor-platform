@@ -228,7 +228,7 @@ export function createRouteAccessEvidenceController(
 
   return Object.freeze({
     subscribe:
-      listener => {
+      (listener: () => void) => {
         listeners.add(
           listener,
         );

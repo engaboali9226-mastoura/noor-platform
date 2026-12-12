@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import { webcrypto } from "node:crypto";
 import { IDBFactory } from "fake-indexeddb";
 import {
+  claimNoorCompletion,
+  enqueueNoorCompletion,
   deleteNoorDurableOutboxEntry,
   isNoorDurableOutboxCommand,
   listNoorDurableOutboxEntries,
@@ -82,7 +84,7 @@ test("R410 application path persists the exact atomic intent before network disp
   assert.equal(cleanup.length, 2, "only the two explicit settlement paths may delete this entry");
   assert.ok(cleanup[0]! > rejection && cleanup[0]! < acknowledge && cleanup[1]! > acknowledge && cleanup[1]! < done);
   assert.match(dispatch, /const wasAttempted=!!change\.atomicAttempt;[\s\S]*?if\(!change\.atomicAttempt&&supportsR386AtomicSave\(\)\)/u);
-  assert.match(dispatch, /if\(attempt\.command\.type==="set-execution-completed"\)\{[\s\S]*?rejectedFirstCompletion=!wasAttempted&&\(reply\.kind==="conflict"\|\|reply\.rejectionStatus!==undefined\);/u);
+  assert.match(dispatch, /if\(isFastCompletion\(attempt\.command\)\)\{[\s\S]*?rejectedFirstCompletion=!wasAttempted&&\(reply\.kind==="conflict"\|\|reply\.rejectionStatus!==undefined\);/u);
   assert.match(dispatch, /if\(rejectedFirstCompletion\)\{[\s\S]*?try\{\s*await deleteNoorDurableOutboxEntry\(durableOwner,entryId\)/u);
   assert.match(dispatch, /if\(ok\)\{\s*try\{\s*await deleteNoorDurableOutboxEntry\(durableOwner,entryId\)/u);
   const fenced = dispatch.indexOf("if(!current())return false;", persist);
@@ -118,4 +120,29 @@ test("durable outbox commits, decrypts, and deletes an owner-scoped entry withou
     if (previousCrypto) Object.defineProperty(globalThis, "crypto", previousCrypto);
     else Reflect.deleteProperty(globalThis, "crypto");
   }
+});
+
+test("fresh settlement fences the session and can only remove its exact encrypted claim", async () => {
+  const factory = new IDBFactory();
+  const command = {type:"set-execution-completed",executionId:"execution-1",completed:true} as const;
+  const intent = {requestId,body:JSON.stringify(command),requiresAtomic:true} as const;
+  const context = {date:"2026-12-13",kind:"Habit",expectedStatus:"Pending"} as const;
+  const proof = {...context,ownerId,todayDate:context.date,executionId:command.executionId};
+  const current = () => true;
+  await enqueueNoorCompletion(ownerId,intent,context,factory);
+  const first = await claimNoorCompletion(ownerId,requestId,proof,current,factory);
+  assert.equal(first.kind,"claimed");
+  if (first.kind !== "claimed") return;
+  assert.equal(await first.settle(() => false),false);
+  assert.equal((await listNoorDurableOutboxEntries(ownerId,factory)).length,1);
+  assert.equal(await first.settle(current),true);
+
+  await enqueueNoorCompletion(ownerId,intent,context,factory);
+  const second = await claimNoorCompletion(ownerId,requestId,proof,current,factory);
+  assert.equal(second.kind,"claimed");
+  if (second.kind !== "claimed") return;
+  assert.equal(await first.settle(current),false);
+  assert.equal((await listNoorDurableOutboxEntries(ownerId,factory)).length,1);
+  assert.equal(await second.settle(current),true);
+  assert.deepEqual(await listNoorDurableOutboxEntries(ownerId,factory),[]);
 });

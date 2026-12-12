@@ -144,8 +144,8 @@ export function createBrowserPublicSupabaseAuthenticationClient(
 
   return Object.freeze({
     async authenticate(
-      credentials,
-    ) {
+      credentials: PublicAuthenticationCredentials,
+    ): Promise<PublicAuthenticationResult> {
       if (
         !validCredentials(
           credentials,

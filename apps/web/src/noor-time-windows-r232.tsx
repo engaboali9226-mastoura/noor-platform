@@ -34,7 +34,7 @@ function WindowTimes({interval,timeZone}:{interval:Pick<R232Window,"startMs"|"en
 function WindowCard({title,window:interval,nowMs,timeZone,unavailable,showTimer=true,tone="day",nightCarry=false,fridayHour,fridaySelected=false,fridaySelectionBusy=false,onSelectFridayHour}:{
  title:string;window:R232Window|null;nowMs:number;timeZone:string;unavailable:string;
  showTimer?:boolean;tone?:"day"|"night"|"duha"|"friday";nightCarry?:boolean;fridayHour?:1|2|3|4|5;
- fridaySelected?:boolean;fridaySelectionBusy?:boolean;onSelectFridayHour?:(hour:1|2|3|4|5)=>void;
+ fridaySelected?:boolean;fridaySelectionBusy?:boolean;onSelectFridayHour?:((hour:1|2|3|4|5)=>void)|undefined;
 }):ReactElement{
  const icon=tone==="day"?"☀":tone==="night"?"☾":tone==="duha"?"☀":"◷";
  const subtitle=tone==="day"?"من الفجر للمغرب":tone==="duha"?"بعد الشروق":tone==="night"?(nightCarry?"حتى فجر اليوم":"حتى فجر الغد"):"حتى أذان الجمعة";
@@ -79,13 +79,13 @@ function WindowCard({title,window:interval,nowMs,timeZone,unavailable,showTimer=
 export function NoorR232TimeWindows({prayers,nowMs,timeZone,preferences,nextFajrAt,precedingNight,onPreferencesChange,selectedFridayHour=null,onSelectFridayHour,fridaySelectionBusy=false,upcomingFriday,fridayCity}:{
  prayers:readonly Prayer[];nowMs:number;timeZone:string;
  preferences:NoorR232Preferences;nextFajrAt?:string|undefined;
- precedingNight?:R283PrecedingNight|null;
+ precedingNight?:R283PrecedingNight|null|undefined;
  onPreferencesChange?:(value:NoorR232Preferences)=>void;
  selectedFridayHour?:1|2|3|4|5|null;
- onSelectFridayHour?:(hour:1|2|3|4|5)=>void;
+ onSelectFridayHour?:((hour:1|2|3|4|5)=>void)|undefined;
  fridaySelectionBusy?:boolean;
  upcomingFriday?:UpcomingFridaySchedule|null;
- fridayCity?:string;
+ fridayCity?:string|undefined;
 }):ReactElement {
  const [detailsOpen,setDetailsOpen]=useState(false);
  const [exportState,setExportState]=useState<"idle"|"working"|"copied"|"saved"|"error">("idle");

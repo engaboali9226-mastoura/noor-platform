@@ -35,9 +35,9 @@ export function checkReceipt(receipt,fingerprints){
 // check existing receipt against all supplied fingerprints BEFORE CAS, then atomically persist
 // state/shadow/receipt (or receipt alone for a no-op). Return {kind:"committed"|"replay",receipt}
 // or {kind:"conflict"} only for a definitively rejected CAS. Throw on unknown outcome.
-// No stored snapshot is returned. Caller uses authoritative GET after 204.
-// This interface is not wired into live NOOR. Real shadow/deletion authorization remains adapter work.
-export async function executeReceiptCandidate({owner,requestId,command,activeKeyId,keys,adapter,evaluate}){
+// Only the confirmed fresh commit may project the just-evaluated state.
+// Replay and recovery return the original receipt acknowledgment without a projection.
+export async function executeReceiptCandidate({owner,requestId,command,activeKeyId,keys,adapter,evaluate,projectCommitted}){
  const {active,fingerprints}=commandFingerprints({owner,requestId,command,activeKeyId,keys});
  const checked=receipt=>checkReceipt(receipt,fingerprints);
  for(let attempt=0;attempt<2;attempt++){
@@ -75,6 +75,14 @@ export async function executeReceiptCandidate({owner,requestId,command,activeKey
   if(result?.kind==="committed"){
    const ack=checked(result.receipt);
    if(ack.revision!==nextRevision)fail("R386_RECEIPT_REVISION_MISMATCH");
+   if(projectCommitted){
+    try{
+     const projection=await projectCommitted();
+     if(projection!==undefined)return {...ack,projection};
+    }catch{
+     // Projection failure cannot turn a committed write into an unknown outcome.
+    }
+   }
    return ack;
   }
   if(result?.kind==="replay")return checked(result.receipt);

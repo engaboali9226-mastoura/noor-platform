@@ -297,7 +297,10 @@ export function NoorWorkTeacherViewR264(){
    <label className="nw-week-anchor"><span>بداية الأسبوع الدراسي الأول (الأحد)</span>
     <input type="date" value={work.termStartDate??""} onChange={e=>{
       const value=e.target.value;
-      edit(prev=>({...prev,termStartDate:value?sundayOfR267(value):undefined}));
+      edit(prev=>{
+        const {termStartDate:_,...rest}=prev;
+        return value?{...rest,termStartDate:sundayOfR267(value)}:rest;
+      });
     }}/><small>حدد بداية الفصل وفق تقويم مدرستك؛ لا نفترض موعدًا رسميًا.</small>
    </label>
   </section>

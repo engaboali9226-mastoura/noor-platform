@@ -40,8 +40,8 @@ Readonly<{
         }>,
     ) => void | Promise<void>;
   authenticationState?:
-    string;
-  accountService?: NoorAccountSelfServiceR312;
+    string | undefined;
+  accountService?: NoorAccountSelfServiceR312 | undefined;
 }>;
 
 type ViewBoundaryProps =
@@ -170,8 +170,8 @@ function SmartGateway({
 }: {
   navigate: (pathname: string) => void;
   signIn?: PlatformShellProps["signIn"];
-  authenticationState?: string;
-  accountService?: NoorAccountSelfServiceR312;
+  authenticationState?: string | undefined;
+  accountService?: NoorAccountSelfServiceR312 | undefined;
 }) {
   const recoveryCallback = typeof window !== "undefined" && (
     new URLSearchParams(window.location.search).get("auth") === "recovery"
@@ -246,7 +246,7 @@ function SmartGateway({
     <main id="main-content" className="noor-welcome-gateway-r231 noor-r323-gateway noor-login-gateway" data-auth-mode={isAuth ? "picker" : mode} dir="rtl">
       <div className="noor-welcome-ambient" aria-hidden="true" />
       <section className="noor-welcome-panel" aria-labelledby="noor-welcome-title">
-        <NoorLoginBrand tagline={isAuth ? "مساحتك حيث راحتك" : undefined} />
+        <NoorLoginBrand {...(isAuth ? {tagline:"مساحتك حيث راحتك"} : {})} />
         {!isAuth ? <>
           <div className="noor-r323-auth-card noor-r332-auth">
             <h1

@@ -129,7 +129,7 @@ export function NoorNotificationCenterR338({alerts,appointments,achievementNotic
   const oldOverflow=document.body.style.overflow;
   document.body.style.overflow="hidden";
   closeButton.current?.focus();
-  const escape=(event:KeyboardEvent)=>{if(event.key==="Escape"){event.preventDefault();setOpen(false);}};
+  const escape=(event:globalThis.KeyboardEvent)=>{if(event.key==="Escape"){event.preventDefault();setOpen(false);}};
   document.addEventListener("keydown",escape);
   return()=>{document.removeEventListener("keydown",escape);document.body.style.overflow=oldOverflow;if(opener?.isConnected)opener.focus();};
  },[open]);

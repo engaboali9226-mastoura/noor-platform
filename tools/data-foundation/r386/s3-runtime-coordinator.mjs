@@ -1,5 +1,4 @@
-// Real application evaluation + S1/S2/S3 persistent SQL, isolated candidate only.
-// Not imported by the production composition; no Auth fixture or managed RPC.
+// R386 application evaluation over the isolated or session-fenced SQL adapter.
 import {randomUUID} from "node:crypto";
 import {evaluateR386PersonalFoundationCandidate,evaluateR386InitializationCandidate} from "../../../apps/noor-personal/dist/index.js";
 import {executeReceiptCandidate,commandFingerprints,checkReceipt} from "./receipt-bridge.mjs";
@@ -41,15 +40,21 @@ export function createR386RuntimeSaveCandidate({database,keys,activeKeyId,clock,
    },
   });
  };
- const execute=async({trustedNoorSessionId,ownerId,requestId,command,deletedDefinitionId=null,evaluate})=>{
+ const execute=async({trustedNoorSessionId,ownerId,requestId,command,deletedDefinitionId=null,evaluate,projectCommitted})=>{
   const sessionDatabase=scopedDatabase(trustedNoorSessionId,ownerId);
-  const result=await executeReceiptCandidate({owner:ownerId,requestId,command,keys,activeKeyId,evaluate,
+  const result=await executeReceiptCandidate({owner:ownerId,requestId,command,keys,activeKeyId,evaluate,projectCommitted,
    adapter:createPersistentSaveAdapter({database:sessionDatabase,deletedDefinitionId})});
-  return {status:result.status};
+  return result.projection===undefined?{status:result.status}:{status:200,body:result.projection};
  };
  return Object.freeze({
   run(input){
-   return execute({...input,evaluate:state=>evaluateR386PersonalFoundationCandidate(input.ownerId,state,input.evaluate)});
+   let evaluatedScope;
+   const evaluate=state=>evaluateR386PersonalFoundationCandidate(input.ownerId,state,async scope=>{
+    await input.evaluate(scope);
+    if(input.projectCommitted)evaluatedScope=readOnly(scope);
+   });
+   return execute({...input,evaluate,
+    projectCommitted:input.projectCommitted?()=>input.projectCommitted(evaluatedScope):undefined});
   },
   async inspectReceipt({trustedNoorSessionId,ownerId,requestId,command}){
    try{

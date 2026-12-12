@@ -269,7 +269,7 @@ const STYLES=`
 /* NOOR_R181A_ABSTRACT_ICON_FAMILY_END */
 
 `;
-export function NoorThreeSpacesR171({personalDate,storage=indexedNotesR173,trustedJournal:providedTrustedJournal}:{personalDate?:string|undefined;storage?:NotesPersistenceR173;trustedJournal?:NoorTrustedJournalPortR194}):ReactElement {
+export function NoorThreeSpacesR171({personalDate,storage=indexedNotesR173,trustedJournal:providedTrustedJournal}:{personalDate?:string|undefined;storage?:NotesPersistenceR173;trustedJournal?:NoorTrustedJournalPortR194|undefined}):ReactElement {
  // NOOR_R202_PRIVACY_FAIL_CLOSED: a production build never enters unscoped IndexedDB mode.
  const r202Production=(((import.meta as ImportMeta & {env?:{PROD?:boolean}}).env?.PROD)===true);
  const [readAttempt,setReadAttempt]=useState(0);
