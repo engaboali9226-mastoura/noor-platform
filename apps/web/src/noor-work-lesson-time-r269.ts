@@ -21,7 +21,7 @@ export function lessonTimingR269(now:Date,day:string,start:string,end:string):Le
  const get=(type:string)=>Number(parts.find(x=>x.type===type)?.value??"0");
  const time=get("hour")*3600+get("minute")*60+get("second");
  const toSeconds=(clock:string)=>{
-  const [h,m]=clock.split(":").map(Number);
+  const h=Number(clock.slice(0,2)),m=Number(clock.slice(3));
   return h*3600+m*60;
  };
  if(time<toSeconds(start))return {phase:"upcoming",label:"لم تبدأ"};

@@ -40,14 +40,14 @@ const address=server.address();
 assert.ok(address&&typeof address!=="string");
 const origin="http://127.0.0.1:"+address.port;
 const seen=[];
-function transport(session,loseFirst=false){
+function transport(session,loseFirst=false,lostStatus=204){
  let lost=false;
  return async(path,init)=>{
   const headers=new Headers(init.headers);
   if(session)headers.set("Cookie","noor_session="+session);
   seen.push([session,headers.get("X-Noor-Request-Id"),init.body]);
   const response=await fetch(origin+path,{...init,headers});
-  if(loseFirst&&!lost){lost=true;assert.equal(response.status,204);await response.arrayBuffer();throw Error("SYNTHETIC_HTTP_ACK_LOST");}
+  if(loseFirst&&!lost){lost=true;assert.equal(response.status,lostStatus);await response.arrayBuffer();throw Error("SYNTHETIC_HTTP_ACK_LOST");}
   return response;
  };
 }
@@ -111,6 +111,36 @@ try{
  assert.equal((await database.load(a)).revision,afterToday.revision);
  console.log("R386_S3_REAL_TODAY_MATERIALIZATION_AND_FRESH_PROJECTION_PASS");
 
+ const row=todayBody.habits.find(x=>x.definitionId===definitionId);
+ const conditional={type:"set-execution-completed",executionId:row.id,completed:true,
+   expectedVersion:row.version,expectedStatus:row.status,expectedPersonalDayId:row.personalDayId};
+ const lost=prepareR386NoorPersonalCommand(conditional,transport("fixture-a",true,200));
+ assert.equal((await lost.send()).kind,"unavailable");
+ const committed=await database.load(a);
+ assert.equal(committed.state.dailyExecution.find(x=>x.id===row.id).version,row.version+1);
+ const replay=await lost.send();assert.equal(replay.kind,"success");assert.equal(replay.workspace,undefined);
+ assert.equal((await database.load(a)).revision,committed.revision);
+ assert.equal((await prepareR386NoorPersonalCommand({...conditional,completed:false},transport("fixture-a")).send()).kind,"conflict");
+ assert.equal((await database.load(a)).revision,committed.revision);
+ const newIntent={...conditional,completed:false,expectedVersion:row.version+1,expectedStatus:"Completed"};
+ assert.equal((await prepareR386NoorPersonalCommand(newIntent,transport("fixture-b")).send()).kind,"conflict");
+ const requestId="client-"+crypto.randomUUID();
+ const confirmation=await sendRaw("fixture-a",requestId,newIntent);
+ assert.equal(confirmation.status,200);
+ const body=await confirmation.json();
+ assert.equal(body.workspace.finance.userId,a);
+ assert.equal(body.personalDayId,row.personalDayId);
+ assert.equal(body.materializationRequired,false);
+ assert.ok(body.executions.every(item=>item.userId===a&&item.personalDayId===row.personalDayId));
+ assert.equal(body.executions.find(x=>x.id===row.id).version,row.version+2);
+ assert.equal(body.executions.find(x=>x.id===row.id).status,row.status);
+ const duplicate=await sendRaw("fixture-a",requestId,newIntent);
+ assert.equal(duplicate.status,204);
+ assert.equal(await duplicate.text(),"");
+ const reloaded=await (await getToday()).json();
+ assert.equal(reloaded.habits.find(x=>x.id===row.id).version,row.version+2);
+ assert.equal(reloaded.habits.find(x=>x.id===row.id).status,row.status);
+ console.log("N2_POSTGRES_HTTP_CONDITIONAL_LOST_ACK_RETRY_CONFLICT_OWNER_RELOAD_PASS");
  now="2026-11-21T12:00:00.000Z";
  await scheduler.tick();
  const materialized=await database.load(a);

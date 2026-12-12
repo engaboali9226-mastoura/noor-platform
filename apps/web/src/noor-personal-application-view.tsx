@@ -1,3 +1,5 @@
+import {createContext,useContext} from "react";
+import {createNoorSessionHandoff} from "./noor-n2-session-handoff.js";
 import {finishPersonalEntry} from "./noor-entry-timing.js";
 import {NoorContextHelp} from "./noor-context-help-r382.js";
 import {countDailyAchievementUnits} from "./noor-daily-achievement-units.js";
@@ -17,7 +19,9 @@ import type {NoorBeveragePlanR294,NoorCountdownPlanR301} from "./noor-personal-t
 import {UpcomingCountdownR301} from "./noor-upcoming-countdown-r301.js";
 import {appointmentInstantR324,remainingAppointment,religiousEventsR324} from "./noor-upcoming-events-r324.js";
 import {createResumeRecovery} from "./noor-resume-retry.js";
-import { isNoorDurableOutboxCommand, validateNoorDurableOutboxEntry, putNoorDurableOutboxEntry, listNoorDurableOutboxEntries, deleteNoorDurableOutboxEntry, type NoorDurableOutboxEntry } from "./noor-personal-durable-outbox-r410.js";
+import { isNoorDurableOutboxCommand, validateNoorDurableOutboxEntry, putNoorDurableOutboxEntry, listNoorDurableOutboxEntries, deleteNoorDurableOutboxEntry, settleNoorClaimedCompletion, type NoorDurableOutboxEntry } from "./noor-personal-durable-outbox-r410.js";
+import {createNoorCompletionQueueController,type CanonicalProjection} from "./noor-n2-queue-controller.js";
+import {createNoorRecoveryPolicy,type RecoveryItem} from "./noor-n2-recovery-policy.js";
 import {shouldRefreshNoorOnResume} from "./noor-resume-sync-r259.js";
 import {revokeNoorBrowserSessionR269} from "./noor-session-logout-client-r269.js";
 import type {NoorTaskSessionDraft} from "./noor-personal-today-client.js";
@@ -68,7 +72,8 @@ import {
   inspectR386CommandReceipt,
   supportsR386AtomicSave,
 } from "./noor-personal-today-client.js";
-import {createReceiptCycle,receiptDisposition,persistedCompletionCandidate,persistedCompletionProjection,type Candidate as ReceiptBatchCandidate} from "./noor-n2-receipt-batch.js";
+import {createReceiptCycle,eligibleReceipt,receiptDisposition,persistedCompletionCandidate,persistedCompletionProjection,historicalCompletionProjection,type Candidate as ReceiptBatchCandidate} from "./noor-n2-receipt-batch.js";
+import {guardCompletionIntent} from "./noor-n2-completion-guard.js";
 
 import type {
   FinanceLedger,
@@ -83,6 +88,7 @@ import type {
 export interface NoorPersonalApplicationViewProps {
   readonly initialResult?: NoorPersonalTodayResult;
   readonly initialWorkspace?: NoorPersonalWorkspaceResult;
+  readonly onInitialSessionExpired?:()=>void;
 }
 
 type FastCommand=Extract<NoorPersonalCommandInput,{type:'set-execution-completed'|'record-activity'|'edit-activity-note'|'correct-historical-execution'|'record-historical-progress'|'record-task-session-progress'|'complete-task-session'|'record-prayer-r331'|'create-definition'|'update-definition'|'adjust-beverage-serving'|'finance'|'set-personal-profile'|'configure-reminder'|'recover-historical-execution'|'recover-task-session-r331'|'edit-task-general-note'|'edit-task-session-note'}>;
@@ -98,7 +104,12 @@ function isSessionSave(command:NoorPersonalCommandInput):command is Extract<Fast
   return command.type==='record-task-session-progress'||command.type==='complete-task-session';
 }
 type FastCompletion=Extract<NoorPersonalCommandInput,{type:'set-execution-completed'|'correct-historical-execution'}>;
-function isFastCompletion(command:FastCommand):command is FastCompletion{return command.type==='set-execution-completed'||command.type==='correct-historical-execution';}
+function isFastCompletion(command:NoorPersonalCommandInput):command is FastCompletion{return command.type==='set-execution-completed'||command.type==='correct-historical-execution';}
+function sameCompletionTarget(a:ReceiptBatchCandidate['command'],b:ReceiptBatchCandidate['command']):boolean{return a.type===b.type&&a.executionId===b.executionId&&(a.type!=="correct-historical-execution"||(b.type==="correct-historical-execution"&&a.localDate===b.localDate));}
+function makeCompletionProjection(owner:string,view:TodayViewModel|null,workspace:WorkspaceViewModel|null):CanonicalProjection|undefined{
+  if(!view?.localDate||workspace?.finance?.userId!==owner)return undefined;
+  return {ownerId:owner,todayDate:view.localDate,today:[...view.tasks,...view.habits],history:workspace.statistics.rows};
+}
 type RecoveryCommand=Extract<FastCommand,{type:"recover-historical-execution"|"recover-task-session-r331"}>;
 function isRecoveryCommand(command:FastCommand):command is RecoveryCommand {
   return command.type==="recover-historical-execution"||command.type==="recover-task-session-r331";
@@ -2250,7 +2261,7 @@ function definitionItems(value: unknown): readonly DefinitionItem[] | null {
       (sourceDrink.kind===undefined||["coffee","tea","other"].includes(String(sourceDrink.kind)))&&
       (sourceDrink.sleepTime===undefined||typeof sourceDrink.sleepTime==="string"&&/^([01]\d|2[0-3]):[0-5]\d$/.test(sourceDrink.sleepTime))
       ?{targetServings:sourceDrink.targetServings as number,...(sourceDrink.servingMl!==undefined?{servingMl:sourceDrink.servingMl as number}:{}),
-       ...(typeof sourceDrink.kind==="string"?{kind:sourceDrink.kind as NoorBeveragePlanR294["kind"]}:{}),
+       ...((sourceDrink.kind==="coffee"||sourceDrink.kind==="tea"||sourceDrink.kind==="other")?{kind:sourceDrink.kind}:{}),
        ...(typeof sourceDrink.sleepTime==="string"?{sleepTime:sourceDrink.sleepTime}:{})}:undefined;
 
     const rawCountdown=item.countdownPlan;
@@ -2305,11 +2316,11 @@ function buildWorkspaceViewModel(workspace: unknown): WorkspaceViewModel | null 
   const profileRaw=isRecord(workspace.profile)?workspace.profile:null;
   const profile=profileRaw&&typeof profileRaw.displayName==="string"&&profileRaw.displayName.trim()&&typeof profileRaw.updatedAt==="string"&&Number.isFinite(Date.parse(profileRaw.updatedAt))
     ?{displayName:profileRaw.displayName.trim(),avatarUrl:profileRaw.avatarUrl===null?null:typeof profileRaw.avatarUrl==="string"?profileRaw.avatarUrl:null,birthDate:profileRaw.birthDate===null?null:typeof profileRaw.birthDate==="string"&&validStatisticDate(profileRaw.birthDate)?profileRaw.birthDate:null,updatedAt:profileRaw.updatedAt}:null;
-  const historicalEvents=Array.isArray(workspace.historicalEvents)?workspace.historicalEvents.flatMap(row=>{
+  const historicalEvents=Array.isArray(workspace.historicalEvents)?workspace.historicalEvents.flatMap<NonNullable<WorkspaceViewModel["historicalEvents"]>[number]>(row=>{
     if(!isRecord(row)||typeof row.id!=="string"||typeof row.userId!=="string"||(row.calendar!=="gregorian"&&row.calendar!=="hijri")||!Number.isInteger(row.month)||!Number.isInteger(row.day)||!(row.year===null||Number.isInteger(row.year))||typeof row.title!=="string"||typeof row.details!=="string"||typeof row.source!=="string"||typeof row.enabled!=="boolean"||typeof row.createdAt!=="string"||typeof row.updatedAt!=="string")return [];
     return [{id:row.id,userId:row.userId,calendar:row.calendar,year:row.year as number|null,month:row.month as number,day:row.day as number,title:row.title,details:row.details,source:row.source,enabled:row.enabled,createdAt:row.createdAt,updatedAt:row.updatedAt}];
   }):[];
-  const notificationHistory=Array.isArray(workspace.notificationHistory)?workspace.notificationHistory.flatMap(row=>{
+  const notificationHistory=Array.isArray(workspace.notificationHistory)?workspace.notificationHistory.flatMap<NonNullable<WorkspaceViewModel["notificationHistory"]>[number]>(row=>{
     if(!isRecord(row)||typeof row.id!=="string"||typeof row.userId!=="string"||(row.kind!=="reminder"&&row.kind!=="appointment")||typeof row.title!=="string"||typeof row.targetId!=="string"||typeof row.scheduledFor!=="string"||typeof row.occurredAt!=="string"||!(row.readAt===null||typeof row.readAt==="string"))return [];
     return [{id:row.id,userId:row.userId,kind:row.kind,title:row.title,targetId:row.targetId,scheduledFor:row.scheduledFor,occurredAt:row.occurredAt,readAt:row.readAt as string|null}];
   }):[];
@@ -2593,7 +2604,16 @@ export function isQuarterHabitR293(title:string):boolean{
  const clean=title.normalize("NFKC").replace(/[\u064b-\u065f\u0670\u0640]/g,"").trim();
  return /^(?:الورد اليومي|ورد يومي|الورد|ورد|التسميع|تسميع|المراجعة|مراجعة)$/u.test(clean);
 }
+type DefinitionTextDraft = {title?:string;description?:string;subcategory?:string};
+const DefinitionDrafts = createContext<Map<string,DefinitionTextDraft>|null>(null);
+
 export function DefinitionForm({busy,onCommand,onSavingChange,defaultStartDate,defaultKind="Habit",defaultCountdownKind="none",initial,categories=COMMON_CATEGORIES}:{busy:boolean;onCommand:(command:NoorPersonalCommandInput)=>Promise<boolean>;onSavingChange?:(saving:boolean)=>void;defaultStartDate:string;defaultKind?:"Habit"|"Task";defaultCountdownKind?:"none"|"task"|"event"|"appointment";initial?:DefinitionItem;categories?:readonly string[]}):ReactElement {
+ const drafts=useContext(DefinitionDrafts);
+ const draftKey=initial?'edit:'+initial.id:'create:'+defaultKind+':'+defaultCountdownKind;
+ const draft=drafts?.get(draftKey);
+ const rememberText=(field:keyof DefinitionTextDraft,value:string)=>{
+  if(drafts)drafts.set(draftKey,{...drafts.get(draftKey),[field]:value});
+ };
  const [scheduleKind,setScheduleKind]=useState<"OneTime"|"Daily"|"Weekdays">(initial?.scheduleKind??"Daily");
  const [plannerStartDate,setPlannerStartDate]=useState(initial?.startDate??defaultStartDate),[plannerEndDate,setPlannerEndDate]=useState(initial?.endDate??"");
  const [sessionEnabled,setSessionEnabled]=useState(!!initial?.sessionPlan);
@@ -2681,6 +2701,7 @@ export function DefinitionForm({busy,onCommand,onSavingChange,defaultStartDate,d
   try{ok=await onCommand(initial?{...fields,type:"update-definition",definitionId:initial.id,expectedRevisionId:initial.revisionId}:{...fields,type:"create-definition"});}
   catch{ok=false;}
   finally{definitionSaveLock.current=false;onSavingChange?.(false);}
+  if(ok)drafts?.delete(draftKey);
   if(!ok)setError("تعذر تأكيد الحفظ. بياناتك محفوظة هنا؛ ربما عُدّل العنصر من جهاز آخر. أعد تحميله قبل المحاولة مجددًا.");
  };
  return <form id="np-definition-edit-form" className={selectedKind==="Task"&&!isCountdownEvent?"np-form np-task-create-form":"np-form"} onSubmit={e=>{void submit(e);}}>
@@ -2693,10 +2714,10 @@ export function DefinitionForm({busy,onCommand,onSavingChange,defaultStartDate,d
       setSessionEnabled(false);
     }else if(countdownKind==="appointment")setCountdownKind("none");
   }}><option value="Task">مهمة</option><option value="Habit">عادة</option><option value="appointment">موعد</option></select></div>
-  <div className="np-field"><label className="np-label" htmlFor="definition-title">{isCountdownEvent&&countdownKind==="appointment"?"اسم الموعد":"الاسم"} *</label><input className="np-input" id="definition-title" name="title" maxLength={120} required defaultValue={initial?.title} onChange={e=>{if(!quranOptInTouched.current&&selectedKind==="Habit"&&isQuarterHabitR293(e.currentTarget.value))setQuranEnabled(true);}}/></div>
-  {selectedKind==="Task"?<details className="np-field full np-task-form-details"><summary>؟ الوصف</summary><label className="np-label" htmlFor="definition-description-r293">الوصف (اختياري)</label><textarea dir="rtl" id="definition-description-r293" name="description" className="np-input" rows={3} maxLength={2000} defaultValue={initial?.description??""}/></details>:<div className="np-field full"><label className="np-label" htmlFor="definition-description-r293">الوصف (اختياري) — يظهر عند علامة الاستفهام</label><textarea dir="rtl" id="definition-description-r293" name="description" className="np-input" rows={3} maxLength={2000} defaultValue={initial?.description??""} placeholder="أضف تعليمات تنفيذ العادة أو تفاصيل المهمة…"/></div>}
+  <div className="np-field"><label className="np-label" htmlFor="definition-title">{isCountdownEvent&&countdownKind==="appointment"?"اسم الموعد":"الاسم"} *</label><input className="np-input" id="definition-title" name="title" maxLength={120} required defaultValue={draft?.title??initial?.title} onChange={e=>{rememberText("title",e.currentTarget.value);if(!quranOptInTouched.current&&selectedKind==="Habit"&&isQuarterHabitR293(e.currentTarget.value))setQuranEnabled(true);}}/></div>
+  {selectedKind==="Task"?<details className="np-field full np-task-form-details"><summary>؟ الوصف</summary><label className="np-label" htmlFor="definition-description-r293">الوصف (اختياري)</label><textarea dir="rtl" id="definition-description-r293" name="description" className="np-input" rows={3} maxLength={2000} defaultValue={draft?.description??initial?.description??""} onChange={e=>rememberText("description",e.currentTarget.value)}/></details>:<div className="np-field full"><label className="np-label" htmlFor="definition-description-r293">الوصف (اختياري) — يظهر عند علامة الاستفهام</label><textarea dir="rtl" id="definition-description-r293" name="description" className="np-input" rows={3} maxLength={2000} defaultValue={draft?.description??initial?.description??""} onChange={e=>rememberText("description",e.currentTarget.value)} placeholder="أضف تعليمات تنفيذ العادة أو تفاصيل المهمة…"/></div>}
   <div className="np-field" data-testid="definition-category-guard-r163"><label className="np-label" htmlFor="definition-category">{selectedKind==="Task"?"التصنيف الأساسي":"التصنيف"} *</label><select className="np-select" id="definition-category" name="category" required disabled={busy} value={selectedCategory} onChange={event=>{setSelectedCategory(event.currentTarget.value);setError("");}}><option value="" disabled>اختر تصنيفًا موجودًا</option>{categoryChoices.map(category=><option value={category} key={category}>{category}</option>)}</select><button className="np-category-add-trigger-r163" type="button" aria-expanded={showCategoryAdd} disabled={busy} onClick={()=>{setShowCategoryAdd(value=>!value);setNewCategory("");setCategoryError("");setError("");}}>+ تصنيف جديد</button>{showCategoryAdd?<div className="np-category-proposal-r163"><label className="np-label" htmlFor="definition-new-category">اسم التصنيف الجديد</label><input id="definition-new-category" className="np-input" maxLength={60} value={newCategory} onInput={event=>{setNewCategory(event.currentTarget.value);setCategoryError("");}} onChange={event=>{setNewCategory(event.currentTarget.value);setCategoryError("");}} placeholder="مثال: تنمية المهارات"/><div className="np-category-proposal-actions-r163"><button type="button" disabled={busy} onClick={()=>{void addCategory();}}>إضافة وتحديد التصنيف</button><button type="button" disabled={busy} onClick={()=>{setShowCategoryAdd(false);setCategoryError("");}}>إلغاء</button></div>{categoryError?<p role="alert" className="np-action-error">{categoryError}</p>:null}</div>:null}</div>
-  {selectedKind==="Task"&&!isCountdownEvent?<div className="np-field"><label className="np-label" htmlFor="definition-subcategory">التصنيف الفرعي (اختياري)</label><input className="np-input" id="definition-subcategory" name="subcategory" maxLength={60} defaultValue={initial?.subcategory??""} placeholder="مثال: تطوير الذات"/></div>:null}
+  {selectedKind==="Task"&&!isCountdownEvent?<div className="np-field"><label className="np-label" htmlFor="definition-subcategory">التصنيف الفرعي (اختياري)</label><input className="np-input" id="definition-subcategory" name="subcategory" maxLength={60} defaultValue={draft?.subcategory??initial?.subcategory??""} onChange={e=>rememberText("subcategory",e.currentTarget.value)} placeholder="مثال: تطوير الذات"/></div>:null}
   {selectedKind==="Task"?<details className="np-countdown-form-r301 np-field full np-task-form-details" data-testid="r301-countdown-editor" open={isCountdownEvent||undefined}><summary>؟ موعد أو عد تنازلي</summary>
     <label className="np-label" htmlFor="r301-countdown-kind">العد التنازلي / نوع الموعد</label>
     <select id="r301-countdown-kind" className="np-select" data-testid="r301-countdown-kind"
@@ -2811,7 +2832,7 @@ function CategoryManager({categories,busy,onCommand}:{categories:readonly string
 const FINANCE_ACCOUNT_LABELS={cash:"نقدي",bank:"حساب بنكي",savings:"صندوق الادخار",emergency:"صندوق الطوارئ"};
 const FINANCE_KIND_LABELS={income:"دخل",expense:"مصروف",transfer:"تحويل",repay:"سداد / تحصيل",lend:"إقراض",borrow:"اقتراض","opening-receivable":"مستحق سابق لك","opening-payable":"التزام سابق عليك"};
 function moneyLabel(value:number,currency:'SAR'|'EGP'='SAR'):string {return new Intl.NumberFormat('ar-SA',{numberingSystem:'latn',minimumFractionDigits:2,maximumFractionDigits:2}).format(value/100)+(currency==='EGP'?' ج.م':' ر.س');}
-function FinanceAmount({value,currency='SAR'}:{value:number;currency?:'SAR'|'EGP'}):ReactElement {
+function FinanceAmount({value,currency='SAR'}:{value:number;currency?:'SAR'|'EGP'|undefined}):ReactElement {
  const formatted=moneyLabel(value,currency);
  const separator=formatted.lastIndexOf(' ');
  return <bdi className="nf-amount" dir="ltr"><span>{formatted.slice(0,separator)}</span>{" "}<span className="nf-currency">{formatted.slice(separator+1)}</span></bdi>;
@@ -3122,15 +3143,15 @@ function ControlCenter({pendingDefinitionIds=[], busy, orderingPending=false, in
   const accountEnabled=import.meta.env?.VITE_NOOR_ACCOUNT_SELF_SERVICE_ENABLED==="true";
   const settingsSections:readonly ControlSection[]=["settings","appearance","location","ordering","weights","account"];
   const settingsRealm=settingsSections.includes(section);
-  const navigationGroups=(settingsRealm?
+  const navigationGroups:readonly (readonly [string,readonly (readonly [ControlSection,string])[]])[]=settingsRealm?
     [
       ["تخصيص نور",[["appearance","المظهر"],["location","التوقيت والموقع"]]],
-      ["سلوك المنصة",[["ordering","تنظيم العرض"],["weights","الإنجاز والأوزان"],...(accountEnabled?[["account","الحساب والأمان"]]:[])]],
+      ["سلوك المنصة",[["ordering","تنظيم العرض"],["weights","الإنجاز والأوزان"],...(accountEnabled?[["account","الحساب والأمان"] as const]:[])]],
     ]:
     [
       ["إدارة اليوم",[["Habit","العادات"],["Task","المهام"],["categories","التصنيفات"]]],
       ["المتابعة",[["reminders","التذكيرات"],["statistics","الإحصائيات"],["historical-events","الأحداث التاريخية"],["finance","المالية"]]],
-    ]) as readonly (readonly [string,readonly (readonly [ControlSection,string])[]])[];
+    ];
   const overviewCards=(section==="settings"?
     (["appearance","location","ordering","weights",...(accountEnabled?["account"]:[])] as ControlSection[]):
     (["Habit","Task","reminders","statistics","categories","historical-events","finance"] as ControlSection[])
@@ -3228,7 +3249,7 @@ function NoorCloseGlyph():ReactElement{
   return <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>;
 }
 
-function ActivityCard({item,definition,busy,pending=false,historicalDate=null,todayDate,onCommand,remainingMode=false,showSessions=false,onOpenSleep,prayerCompletion}:{item:ExecutionItem;definition?:DefinitionItem|undefined;busy:boolean;pending?:boolean;historicalDate?:string|null;todayDate?:string|undefined;onCommand:(command:NoorPersonalCommandInput)=>Promise<boolean>;remainingMode?:boolean;showSessions?:boolean;onOpenSleep?:(trigger:HTMLButtonElement)=>void;prayerCompletion?:{checked:boolean;disabled:boolean;open:()=>void}|undefined;}):ReactElement {
+function ActivityCard({item,definition,busy,pending=false,historicalDate=null,todayDate,onCommand,remainingMode=false,showSessions=false,onOpenSleep,prayerCompletion}:{item:ExecutionItem;definition?:DefinitionItem|undefined;busy:boolean;pending?:boolean;historicalDate?:string|null;todayDate?:string|undefined;onCommand:(command:NoorPersonalCommandInput)=>Promise<boolean>;remainingMode?:boolean;showSessions?:boolean;onOpenSleep?:((trigger:HTMLButtonElement)=>void)|undefined;prayerCompletion?:{checked:boolean;disabled:boolean;open:()=>void}|undefined;}):ReactElement {
  const [mode,setMode]=useState<"note"|"finish"|"sessions"|"complete"|null>(null);
  const formId=useId();
  const viewport=useDialogViewport(mode!==null);
@@ -3696,7 +3717,6 @@ function Dashboard({ view:providedView, workspace, busy, actionError, onCommand,
         if(recoverable.some(item=>item.id===row.id)){recovery(row);return true;}
         if(recoverableSessions.some(item=>item.row.id===row.id)){
           setShowTaskList(false);
-          setRecoveryWeek(Math.max(0,Math.floor((Date.parse(achievementDate)-Date.parse(row.date)-86400000)/(7*86400000))));
           setRecoveryDate(row.date);
           setShowRecovery(true);
         }
@@ -4021,7 +4041,7 @@ function Dashboard({ view:providedView, workspace, busy, actionError, onCommand,
           const d=definitionsById.get(x.definitionId);
           if(historyDate){
             const row=recoverable.find(r=>r.id===x.id&&r.date===historyDate);
-            return <div key={x.id} className="np-r331-recovery-row" data-testid={`remaining-activity-${x.id}`}><div><strong>{x.title}</strong><small>{x.kind==="Habit"?"عادة":"مهمة"} · وزن {x.weight}</small></div>{row?<button type="button" disabled={busy} onClick={()=>{void recovery(row);}}>تسجيل الإتمام</button>:<button type="button" onClick={()=>{setShowRemaining(false);setRecoveryWeek(Math.max(0,Math.floor((Date.parse(achievementDate+"T00:00:00Z")-Date.parse(historyDate+"T00:00:00Z")-86400000)/(7*86400000))));setRecoveryDate(historyDate);setSessionRecovery(null);setShowRecovery(true);}}>عرض التدارك</button>}</div>;
+            return <div key={x.id} className="np-r331-recovery-row" data-testid={`remaining-activity-${x.id}`}><div><strong>{x.title}</strong><small>{x.kind==="Habit"?"عادة":"مهمة"} · وزن {x.weight}</small></div>{row?<button type="button" disabled={busy} onClick={()=>{void recovery(row);}}>تسجيل الإتمام</button>:<button type="button" onClick={()=>{setShowRemaining(false);setRecoveryDate(historyDate);setSessionRecovery(null);setShowRecovery(true);}}>عرض التدارك</button>}</div>;
           }
           return <ActivityCard key={x.id} item={x} definition={d} busy={busy||lockedIds.includes(x.id)} pending={pendingIds.includes(x.id)} onCommand={onCommand} onOpenSleep={sleepAction(x)} prayerCompletion={prayerHabitCompletion(x)} todayDate={view.localDate??undefined} remainingMode/>;
         })}
@@ -4132,9 +4152,49 @@ function StatePage({ title, copy, onRetry, retrying=false }: { title: string; co
   return <section className="np-card np-date-card"><NoorBrandHeader scope="personal" /><img alt="شعار نور" className="np-state-logo" src={NOOR_BRAND.personal.pickerLogo} /><h1 className="np-control-title">{title}</h1><p className="np-control-subtitle">{copy}</p>{onRetry?<button type="button" className="np-cc-button np-reconnect-state-r296" data-testid="r296-reconnect-state" disabled={retrying} onClick={onRetry}>{retrying?"جارٍ الاتصال…":"إعادة الاتصال ↻"}</button>:null}</section>;
 }
 
-export function NoorPersonalApplicationView({ initialResult, initialWorkspace }: NoorPersonalApplicationViewProps): ReactElement {
+function NoorSaveRecoveryNotice({count,onDismiss}:{count:number;onDismiss:()=>void}):ReactElement{
+  const dialog=useRef<HTMLDialogElement|null>(null);
+  const title=useId(),description=useId();
+  useEffect(()=>{
+    const panel=dialog.current;if(!panel)return;
+    const focused=document.activeElement instanceof HTMLElement?document.activeElement:null;
+    try{
+      if(typeof panel.showModal==="function"&&!panel.open)panel.showModal();
+      else if(!panel.open)panel.setAttribute("open","");
+    }catch{panel.setAttribute("open","");}
+    return ()=>{
+      if(typeof panel.close==="function"&&panel.open)panel.close();
+      else panel.removeAttribute("open");
+      if(focused?.isConnected)focused.focus();
+    };
+  },[]);
+  return <dialog ref={dialog} className="np-n2-save-recovery-dialog" dir="rtl" aria-labelledby={title} aria-describedby={description} data-testid="n2-save-recovery-dialog" onCancel={event=>{event.preventDefault();onDismiss();}}>
+    <button type="button" className="np-n2-save-recovery-close" aria-label="إغلاق نافذة مراجعة الحفظ" onClick={onDismiss}>×</button>
+    <div className="np-n2-save-recovery-symbol" aria-hidden="true">!</div>
+    <h2 id={title}>تعذر تأكيد بعض التغييرات</h2>
+    <p id={description}>بقيت {count} تغييرات محفوظة بصورة مشفرة على هذا الجهاز. انتهت محاولات الاستعادة المتاحة، ولم نرسل الطلبات غير المؤكدة مرة أخرى.</p>
+    <p>يمكنك متابعة استخدام نور ومراجعة الحفظ لاحقًا. إغلاق النافذة لا يحذف أي تغيير.</p>
+    <button type="button" className="np-btn" onClick={onDismiss}>حسنًا، متابعة</button>
+  </dialog>;
+}
+
+type DirectReceipt={command:NoorPersonalCommandInput;intent:R386CommandIntent;owner:string};
+type SessionHandoff = {
+  direct: DirectReceipt|null;
+  held: readonly NoorPersonalCommandInput[];
+  drafts: Map<string,DefinitionTextDraft>;
+};
+const personalHandoff=createNoorSessionHandoff<SessionHandoff>();
+
+export function NoorPersonalApplicationView({ initialResult, initialWorkspace, onInitialSessionExpired }: NoorPersonalApplicationViewProps): ReactElement {
   const [result,setResult] = useState<NoorPersonalTodayResult | null>(initialResult ?? null);
   const [workspaceResult,setWorkspaceResult] = useState<NoorPersonalWorkspaceResult | null>(initialWorkspace ?? null);
+  // Only authenticated, canonical Today snapshots can back a new conditional intent.
+  // Old R386/outbox intents are never rederived or modified under their requestId.
+  const trustedTodayRef=useRef<unknown>(initialResult?.kind==="success"?initialResult.today:null);
+  useEffect(()=>{
+    trustedTodayRef.current=result?.kind==="success"?result.today:null;
+  },[result]);
   const [busy,setBusy] = useState(false);
   type OrderCommand=Extract<NoorPersonalCommandInput,{type:"reorder-display"}>;
   const orderQueue=useRef<OrderCommand[]>([]),orderRunning=useRef(false);
@@ -4144,6 +4204,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
   const [loadedDurableEntries,setDurableEntries]=useState<readonly NoorDurableOutboxEntry[]>([]);
   const failedChangesRef=useRef(failedChanges);failedChangesRef.current=failedChanges;
   const receiptInspectingRef=useRef<string|null>(null);
+  const localCompletionOutcomes=useRef(new Map<string,"conflict"|"rejected"|"acknowledged"|"unknown">());
   const [receiptInspecting,setReceiptInspecting]=useState<string|null>(null);
   const receiptOwnerGeneration=useRef(0);
   const durableEntriesRef=useRef(loadedDurableEntries);
@@ -4154,16 +4215,36 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
   const receiptBatchTargets=useRef(new Set<string>());
   const queuedDurableGenerations=useRef(new WeakMap<FastChange,number>());
   const receiptBatchCursor=useRef<string|null>(null);
+  const completionController=useRef<{generation:number;controller:ReturnType<typeof createNoorCompletionQueueController>}|null>(null);
+  const completionProjection=useRef<CanonicalProjection|undefined>(undefined);
+  const completionRequested=useRef(false),completionAccepting=useRef(0);
+  const completionAcceptingTargets=useRef(new Map<string,number>());
+  const completionWaitingLegacy=useRef(0);
+  const completionBarrier=useRef<Promise<void>|null>(null);
+  const durableWriteInFlight=useRef(false);
+  const completionKick=useRef<()=>void>(()=>{});
+  const recoveryPolicy=useRef(createNoorRecoveryPolicy());
+  const recoveryWake=useRef<()=>void>(()=>{});
+  const recoverySuspended=useRef(false);
+  const [recoveryPulse,setRecoveryPulse]=useState(0);
+  const [recoveryDisplay,setRecoveryDisplay]=useState<{owner:string|null;ids:readonly string[];open:boolean}>({owner:null,ids:[],open:false});
+  const durableRevision=useRef(0);
+  const [completionDrainActive,setCompletionDrainActive]=useState(false);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
   useEffect(()=>{
-    const pending=()=>!!(commandInFlight.current||durableWriteInFlight.current||fastQueue.current.length||orderQueue.current.length||failedChanges.length||directReceiptRef.current);
+    // Already accepted durable completions may survive closure. Warn only for
+    // pre-commit acceptance or the existing non-durable/legacy work.
+    const pending=()=>!!(completionAccepting.current||completionWaitingLegacy.current||commandInFlight.current||(durableWriteInFlight.current&&!completionBarrier.current)||fastQueue.current.length||orderQueue.current.length||failedChanges.length||directReceiptRef.current);
     const warn=(e:BeforeUnloadEvent)=>{if(pending()){e.preventDefault();e.returnValue='';}};
     const warnRoute=(e:Event)=>{if(pending())e.preventDefault();};
     window.addEventListener('beforeunload',warn);
     window.addEventListener('noor:before-route-leave',warnRoute);
     return()=>{window.removeEventListener('beforeunload',warn);window.removeEventListener('noor:before-route-leave',warnRoute);};
   },[failedChanges.length]);
-  type DirectReceipt={command:NoorPersonalCommandInput;intent:R386CommandIntent;owner:string};
+  const activeDirect=useRef<DirectReceipt|null>(null);
+  const activeLegacy=useRef<NoorPersonalCommandInput|null>(null);
+  const definitionDrafts=useRef(new Map<string,DefinitionTextDraft>());
+  const [handoffReview,setHandoffReview]=useState<{owner:string;held:readonly NoorPersonalCommandInput[];draftCount:number}|null>(null);
   const directReceiptRef=useRef<DirectReceipt|null>(null);
   const [directReceipt,setDirectReceipt]=useState<DirectReceipt|null>(null);
   const directRetryRunning=useRef(false);
@@ -4173,7 +4254,9 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
   const [connectionWarning,setConnectionWarning]=useState(false);
   const [reconnecting,setReconnecting]=useState(false);
   const [logoutPending,setLogoutPending]=useState(false);
-  const [resumeAccessBlocked,setResumeAccessBlocked]=useState<string|null>(null);
+  type AccessBlockKind="session-required"|"forbidden"|"owner-mismatch"|"setup-required";
+  const [resumeAccessBlocked,setResumeAccessBlocked]=useState<{kind:AccessBlockKind;owner:string|null;copy:string}|null>(null);
+  const hadProtectedContent=useRef(initialResult?.kind==="success"||initialResult?.kind==="setup-required"||initialWorkspace?.kind==="success");
   const accessBlocked=useRef(false),logoutInFlight=useRef(false);
   const resumeKick=useRef<(force?:boolean)=>void>(()=>{});
   const resumeDeferred=useRef(false);
@@ -4182,14 +4265,26 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
   if(ownerRef.current!==durableOwnerId){
     receiptOwnerGeneration.current++;
     receiptBatchCursor.current=null;
+    completionController.current=null;completionProjection.current=undefined;completionRequested.current=false;
+    recoveryPolicy.current=createNoorRecoveryPolicy();recoverySuspended.current=false;
     receiptBatchRequested.current=false;
-    hydration.current=null;
+    hydration.current=null;localCompletionOutcomes.current.clear();
+    if(ownerRef.current && durableOwnerId){definitionDrafts.current=new Map();directReceiptRef.current=null;}
     durableEntriesRef.current=[];
   }
   ownerRef.current=durableOwnerId;
+  useEffect(()=>{
+    if(!durableOwnerId || accessBlocked.current)return;
+    const saved=personalHandoff.take(durableOwnerId);
+    if(!saved)return;
+    definitionDrafts.current=saved.drafts;
+    rememberDirectReceipt(saved.direct);
+    setHandoffReview({owner:durableOwnerId,held:saved.held,draftCount:saved.drafts.size});
+  },[durableOwnerId]);
   const isDurableOwnerCurrent=(owner:string,generation:number)=>
     alive.current&&!accessBlocked.current&&!logoutInFlight.current&&ownerRef.current===owner&&receiptOwnerGeneration.current===generation;
   const publishDurableEntries=(entries:readonly NoorDurableOutboxEntry[])=>{
+    durableRevision.current++;
     durableEntriesRef.current=entries;
     setDurableEntries(entries);
   };
@@ -4204,6 +4299,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
     void listNoorDurableOutboxEntries(owner).then(entries=>{
       if(!current())return;
       publishDurableEntries(entries);
+      recoverySuspended.current=false;
       hydration.current={generation,phase:"ready"};
       autoReceiptGeneration.current=generation;
     }).catch(()=>{
@@ -4218,6 +4314,13 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
   },[durableOwnerId]);
   const durableReady=()=>hydration.current?.generation===receiptOwnerGeneration.current&&hydration.current.phase==="ready";
   const durableEntries=durableReady()?loadedDurableEntries:[];
+  const reviewEntries=durableEntries.filter(entry=>recoveryDisplay.owner===durableOwnerId&&recoveryDisplay.ids.includes(entry.entryId));
+  const settleDurableReceipt=async(owner:string,entryId:string,body:string,current:()=>boolean)=>{
+    const entry=durableEntriesRef.current.find(e=>e.ownerId===owner&&e.entryId===entryId&&e.body===body);
+    if(!entry||!current())return false;
+    if(entry.queue)return settleNoorClaimedCompletion(entry,current);
+    await deleteNoorDurableOutboxEntry(owner,entryId);return true;
+  };
   const canQueueDurable=(command:NoorPersonalCommandInput)=>{
     if(!supportsR386AtomicSave()||!isNoorDurableOutboxCommand(command)||durableReady())return true;
     setActionError("انتظر قراءة سجل الحفظ المحلي قبل إعادة محاولة الحفظ.");
@@ -4227,12 +4330,33 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
     const owner=candidate.owner;
     const direct=directReceiptRef.current;
     if(direct?.owner===owner&&(direct.intent.requestId===candidate.intent.requestId||
-      direct.command.type==="set-execution-completed"&&direct.command.executionId===candidate.command.executionId))return false;
+      isFastCompletion(direct.command)&&direct.command.executionId===candidate.command.executionId))return false;
     if(fastQueue.current.some(change=>change.atomicAttempt?.intent.requestId===candidate.intent.requestId))return false;
     return !failedChangesRef.current.some(change=>{
       const predecessor=change.completionPredecessor??change;
       return predecessor.atomicOwner===owner&&(change.executionId===candidate.command.executionId||
         predecessor.atomicAttempt?.intent.requestId===candidate.intent.requestId);
+    });
+  };
+  const recoveryItems=(owner:string):RecoveryItem[]=>{
+    if(!durableReady()||owner!==ownerRef.current)return [];
+    return durableEntriesRef.current.filter(entry=>entry.ownerId===owner).map(entry=>{
+      if(entry.queue?.state==="queued")return {id:entry.entryId,phase:"queued",predecessorId:entry.queue.predecessorId};
+      const candidate=persistedCompletionCandidate(entry,owner);
+      if(candidate){
+        if(isUnattachedReceipt(candidate))return {id:entry.entryId,phase:"receipt"};
+        // Same conditions as the mounted receipt mapper, not a speculative check.
+        const mounted=failedChangesRef.current.some(change=>{
+          const previous=change.completionPredecessor??change,attempt=previous.atomicAttempt;
+          return !!attempt&&isFastCompletion(change.command)&&isFastCompletion(attempt.command)&&sameCompletionTarget(change.command,attempt.command)&&
+            previous.atomicOwner===owner&&attempt.intent.requestId===entry.requestId&&attempt.intent.body===entry.body&&change.executionId===attempt.command.executionId&&
+            (!change.completionPredecessor||change.completionOwner===owner)&&eligibleReceipt({owner,command:attempt.command,intent:attempt.intent,entry,...(change.completionPredecessor?{latest:change.command,latestHasBeforeSave:!!change.beforeSave}:{})},owner);
+        });
+        if(mounted)return {id:entry.entryId,phase:"receipt"};
+      }
+      // No approved read-only proof for this command. Retain it for review;
+      // never call an unsupported receipt endpoint or replay the write.
+      return {id:entry.entryId,phase:"unsupported"};
     });
   };
   const hasPersistedReceipt=(owner:string)=>durableEntries.some(entry=>{
@@ -4241,7 +4365,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
   });
   const signOut=async()=>{
     if(logoutPending)return;
-    if(busy||commandInFlight.current||durableWriteInFlight.current||fastChanges.length||orderChanges.length||failedChanges.length||directReceiptRef.current){
+    if(completionAccepting.current||busy||commandInFlight.current||durableWriteInFlight.current||fastChanges.length||orderChanges.length||failedChanges.length||directReceiptRef.current){
       setActionError("توجد تغييرات قيد الحفظ. أكمل حفظها قبل تسجيل الخروج.");
       return;
     }
@@ -4294,17 +4418,49 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
   const materializedBeverages=useRef<{view:TodayViewModel;workspace:WorkspaceViewModel}|null>(null);
   const refreshEpoch=useRef(0);
   const commandInFlight=useRef(false);
-  const durableWriteInFlight=useRef(false);
   const commandTail=useRef<Promise<void>|null>(null);
   const [syncing,setSyncing]=useState(false);
   const syncSequence=useRef(0);
   const resumeRefreshRef=useRef({lastAttemptAt:Date.now(),pending:false});
+  const blockAccess=(kind:AccessBlockKind)=>{
+    if(!alive.current||accessBlocked.current)return;
+    const owner=ownerRef.current;
+    // Only first-entry failure can safely unmount without editor handoff.
+    const safeInitial=kind==="session-required"&&!owner&&!hadProtectedContent.current&&!commandInFlight.current&&!durableWriteInFlight.current&&!completionAccepting.current&&!completionWaitingLegacy.current&&!completionBarrier.current&&!fastQueue.current.length&&!orderQueue.current.length&&!failedChangesRef.current.length&&!directReceiptRef.current;
+    accessBlocked.current=true;++refreshEpoch.current;resumeDeferred.current=false;
+    completionRequested.current=false;receiptBatchRequested.current=false;
+    invalidateNoorPersonalReads();materializedBeverages.current=null;completionProjection.current=undefined;
+    if(owner&&kind==="session-required"){
+      const held=new Set<NoorPersonalCommandInput>([
+        ...fastQueue.current.map(change=>change.command),
+        ...failedChangesRef.current.map(change=>change.command),
+        ...orderQueue.current,...(activeLegacy.current?[activeLegacy.current]:[]),
+        ...(handoffReview?.owner===owner?handoffReview.held:[]),
+      ]);
+      const direct=activeDirect.current??directReceiptRef.current;
+      personalHandoff.hold(owner,{direct:direct?.owner===owner?direct:null,
+        held:[...held],drafts:new Map(definitionDrafts.current)});
+    }
+    setResult(null);setWorkspaceResult(null);
+    setResumeAccessBlocked({kind,owner,copy:kind==="session-required"?"انتهت صلاحية الجلسة. سجّل الدخول من جديد.":"تعذر التحقق من صلاحية الوصول. سجّل الدخول من جديد."});
+    if(safeInitial)onInitialSessionExpired?.();
+  };
   const refresh = async (afterLocationChange?:NoorR232City) => {
-    if(accessBlocked.current||logoutInFlight.current)return false;
+    if(accessBlocked.current||logoutInFlight.current||completionBarrier.current)return false;
     const epoch=++refreshEpoch.current;
     const today=await fetchNoorPersonalToday();
     if(epoch!==refreshEpoch.current||accessBlocked.current||!alive.current)return;
+    if(today.kind==="unavailable"&&today.rejectionStatus){blockAccess(today.rejectionStatus===401?"session-required":"forbidden");return false;}
+    if(today.kind==="success"&&ownerRef.current&&(!isRecord(today.today)||!isRecord(today.today.personalDay)||today.today.personalDay.userId!==ownerRef.current)){
+      blockAccess("owner-mismatch");return false;
+    }
+    if(today.kind==="success"||today.kind==="setup-required")hadProtectedContent.current=true;
     const refreshedView=today.kind==="success"?buildViewModel(today.today):null;
+    if(today.kind==="success"&&isRecord(today.today)&&isRecord(today.today.personalDay)&&
+      typeof today.today.personalDay.userId==="string"&&
+      (!ownerRef.current||today.today.personalDay.userId===ownerRef.current)){
+      trustedTodayRef.current=today.today;
+    }
     if(afterLocationChange&&(!refreshedView?.locationRevisionId||
       refreshedView.timeZone!==afterLocationChange.timeZone||
       refreshedView.location?.city!==`${afterLocationChange.name}، ${afterLocationChange.country}`)){
@@ -4322,6 +4478,8 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
     }
     const workspace=await fetchNoorPersonalWorkspace();
     if(epoch!==refreshEpoch.current||accessBlocked.current||!alive.current)return false;
+    if(workspace.kind==="unavailable"&&workspace.rejectionStatus){blockAccess(workspace.rejectionStatus===401?"session-required":"forbidden");return false;}
+    if(workspace.kind==="success")hadProtectedContent.current=true;
     setWorkspaceResult(previous=>workspace.kind==="unavailable" && previous?.kind==="success"?previous:workspace);
     setConnectionWarning(today.kind==="unavailable"||workspace.kind==="unavailable");
     return today.kind==="success"&&workspace.kind==="success";
@@ -4329,7 +4487,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
   // Read the authenticated server state again without replacing the mounted PWA or dirty editors.
   const reconnect=async()=>{
     if(reconnecting||accessBlocked.current)return;
-    if(ownerRef.current){if(!resumeRefreshRef.current.pending)receiptBatchRequested.current=true;resumeKick.current(true);return;}
+    if(ownerRef.current){completionRequested.current=true;if(!resumeRefreshRef.current.pending)receiptBatchRequested.current=true;resumeKick.current(true);return;}
     if(commandInFlight.current||durableWriteInFlight.current||fastQueue.current.length||orderQueue.current.length||fastRunning.current||orderRunning.current){
       setActionError("هناك حفظ جارٍ. جرّب التحديث بعد اكتماله.");return;
     }
@@ -4342,6 +4500,10 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
   const refreshInBackground=()=>{const sequence=++syncSequence.current;setSyncing(true);void refresh().finally(()=>{if(sequence===syncSequence.current)setSyncing(false);});};
 
   useEffect(() => {
+    const initialRejection=initialResult?.kind==="unavailable"?initialResult.rejectionStatus:undefined;
+    const initialWorkspaceRejection=initialWorkspace?.kind==="unavailable"?initialWorkspace.rejectionStatus:undefined;
+    const rejection=initialRejection??initialWorkspaceRejection;
+    if(rejection){blockAccess(rejection===401?"session-required":"forbidden");return;}
     if (initialResult === undefined || initialWorkspace === undefined) {
       void refresh();
     }
@@ -4351,7 +4513,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
     const tick=()=>setNowMs(Date.now());
     let disposed=false,lastOnline=-Infinity;
     const hasWrites=()=>commandInFlight.current||durableWriteInFlight.current||fastQueue.current.length>0||orderQueue.current.length>0||fastRunning.current||orderRunning.current;
-    const eligible=()=>!disposed&&alive.current&&!accessBlocked.current&&!logoutInFlight.current&&document.visibilityState==="visible"&&!hasWrites()&&!prayerRefreshRef.current.pending&&!receiptInspectingRef.current;
+    const eligible=()=>!disposed&&alive.current&&!accessBlocked.current&&!logoutInFlight.current&&navigator.onLine!==false&&document.visibilityState==="visible"&&!hasWrites()&&!prayerRefreshRef.current.pending&&!receiptInspectingRef.current;
     const recovery=createResumeRecovery({
       eligible,
       wait:(ms,signal)=>new Promise<void>((resolve,reject)=>{
@@ -4368,25 +4530,33 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
         const checkCurrent=()=>!signal.aborted&&eligible()&&ownerRef.current===owner&&receiptOwnerGeneration.current===generation&&refreshEpoch.current===epoch;
         const mapping=new Map<ReceiptBatchCandidate,FastChange|undefined>();
         const shouldInspect=receiptBatchRequested.current;receiptBatchRequested.current=false;
+        const dueReceipts=new Set(shouldInspect?recoveryPolicy.current.plan(recoveryItems(owner),Date.now(),true).receipts:[]);
+        const attemptedReceipts:string[]=[];
         try{
         if(shouldInspect&&durableReady()&&supportsR386AtomicSave()){
           for(const change of failedChangesRef.current){
             const previous=change.completionPredecessor??change,attempt=previous.atomicAttempt;
-            if(change.command.type!=="set-execution-completed"||attempt?.command.type!=="set-execution-completed"||previous.atomicOwner!==owner||!attempt.intent.requestId||change.executionId!==attempt.command.executionId||
+            if(!isFastCompletion(change.command)||!attempt||!isFastCompletion(attempt.command)||!sameCompletionTarget(change.command,attempt.command)||previous.atomicOwner!==owner||!attempt.intent.requestId||change.executionId!==attempt.command.executionId||
               (change.completionPredecessor&&change.completionOwner!==owner))continue;
             const entry=durableEntriesRef.current.find(item=>item.ownerId===owner&&item.entryId===attempt.intent.requestId&&item.requestId===attempt.intent.requestId&&item.body===attempt.intent.body);
             if(!entry)continue;
             const candidate:ReceiptBatchCandidate={owner,intent:attempt.intent,command:attempt.command,entry,...(change.completionPredecessor?{latest:change.command,latestHasBeforeSave:!!change.beforeSave}:{})};
-            mapping.set(candidate,change);
+            if(dueReceipts.has(entry.entryId)&&eligibleReceipt(candidate,owner))mapping.set(candidate,change);
           }
           // Hydrated entries may have no mounted failure object. Keep mounted
           // predecessors authoritative and never synthesize a successor.
           for(const entry of durableEntriesRef.current){
             const candidate=persistedCompletionCandidate(entry,owner);
-            if(candidate&&isUnattachedReceipt(candidate))mapping.set(candidate,undefined);
+            if(candidate&&dueReceipts.has(entry.entryId)&&isUnattachedReceipt(candidate))mapping.set(candidate,undefined);
           }
         }
-        const checked=mapping.size?await createReceiptCycle(owner,checkCurrent,intent=>inspectR386CommandReceipt(intent,fetch,2500),{afterRequestId:receiptBatchCursor.current,onAttempt:c=>{receiptBatchCursor.current=c.intent.requestId;receiptBatchTargets.current.add(c.command.executionId);}})([...mapping.keys()]):[];
+        const checked=mapping.size?await createReceiptCycle(owner,checkCurrent,async intent=>{
+          const outcome=await inspectR386CommandReceipt(intent,fetch,2500);
+          // The batch helper deliberately discards results on access rejection.
+          // Fence here, before a further receipt or projection read can start.
+          if((outcome==="session-required"||outcome==="forbidden")&&checkCurrent())blockAccess(outcome);
+          return outcome;
+        },{afterRequestId:receiptBatchCursor.current,onAttempt:c=>{attemptedReceipts.push(c.entry.entryId);receiptBatchCursor.current=c.intent.requestId;receiptBatchTargets.current.add(c.command.executionId);}})([...mapping.keys()]):[];
         if(!checkCurrent()){if(!signal.aborted&&!disposed&&isDurableOwnerCurrent(owner,generation))resumeDeferred.current=true;return "terminal";}
         const read=await (supportsR386AtomicSave()?fetchNoorPersonalResumeToday(owner,signal):fetchNoorPersonalResumeLegacy(owner,signal));
         if(signal.aborted||disposed||!alive.current||accessBlocked.current)return "terminal";
@@ -4402,12 +4572,14 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
           if(isRecord(read.snapshot.workspace)&&isRecord(read.snapshot.workspace.finance)&&read.snapshot.workspace.finance.userId===owner){
             for(const result of checked){
               const change=mapping.get(result.candidate),previous=change?.completionPredecessor??change;
-              const execution=change?[...current.tasks,...current.habits].find(item=>item.id===result.candidate.command.executionId):persistedCompletionProjection(result.candidate.command.executionId,current.localDate,[...current.tasks,...current.habits],workspace.statistics.rows);
+              const historical=result.candidate.command.type==="correct-historical-execution"?historicalCompletionProjection(result.candidate.command,current.localDate,[...current.tasks,...current.habits],workspace.statistics.rows):undefined;
+              const execution=result.candidate.command.type==="correct-historical-execution"?historical:change?[...current.tasks,...current.habits].find(item=>item.id===result.candidate.command.executionId):persistedCompletionProjection(result.candidate.command.executionId,current.localDate,[...current.tasks,...current.habits],workspace.statistics.rows);
               const matchingEntry=durableEntriesRef.current.some(entry=>entry.ownerId===owner&&entry.entryId===result.candidate.entry.entryId&&entry.requestId===result.candidate.entry.requestId&&entry.body===result.candidate.entry.body);
               const sameCandidate=change?failedChangesRef.current.includes(change)&&previous?.atomicAttempt?.intent===result.candidate.intent:isUnattachedReceipt(result.candidate);
-              const disposition=receiptDisposition(result,execution?.status,checkCurrent()&&matchingEntry&&sameCandidate,execution?.kind);
+              const disposition=receiptDisposition(result,execution?.status,checkCurrent()&&matchingEntry&&sameCandidate,execution?.kind,historical?.localDate);
               if(disposition==="retain")continue;
-              try{await deleteNoorDurableOutboxEntry(owner,result.candidate.entry.entryId);}catch{continue;}
+              try{if(!await settleDurableReceipt(owner,result.candidate.entry.entryId,result.candidate.intent.body,checkCurrent))continue;}catch{continue;}
+              completionRequested.current=true;
               const sameMount=()=>!disposed&&alive.current&&!accessBlocked.current&&!logoutInFlight.current&&ownerRef.current===owner&&receiptOwnerGeneration.current===generation;
               if(!sameMount())continue;
               if(change&&disposition==="clear-confirmed")settledReceipts.add(change);
@@ -4426,14 +4598,22 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
           return "ready";
         }
         if(read.kind==="session-required"||read.kind==="forbidden"||read.kind==="owner-mismatch"||read.kind==="setup-required"){
-          accessBlocked.current=true;++refreshEpoch.current;resumeDeferred.current=false;
-          invalidateNoorPersonalReads();materializedBeverages.current=null;
-          setResult(null);setWorkspaceResult(null);
-          setResumeAccessBlocked(read.kind==="session-required"?"انتهت صلاحية الجلسة. سجّل الدخول من جديد.":"تعذر التحقق من صلاحية الوصول. سجّل الدخول من جديد.");
+          blockAccess(read.kind);
           return read.kind==="session-required"?"session-required":"forbidden";
         }
-        return read.kind==="retryable"?"retryable":"terminal";
-        }finally{receiptBatchTargets.current.clear();}
+        // Receipt recovery has its own per-request budget; do not multiply it
+        // by the ordinary resume read's four-attempt retry loop.
+        return read.kind==="retryable"&&!shouldInspect?"retryable":"terminal";
+        }finally{
+          // A stale old-owner completion must never touch the new generation's budget.
+          if(checkCurrent()){
+            recoveryPolicy.current.record(recoveryItems(owner),"receipt",attemptedReceipts,Date.now(),true);
+            // A conflicting/malformed candidate group can be skipped before any
+            // actual lookup. Stop rather than spin or count a nonexistent read.
+            if(dueReceipts.size&&!attemptedReceipts.length)recoverySuspended.current=true;
+          }
+          receiptBatchTargets.current.clear();
+        }
       },
     });
     const resumeAtomic=(force=false)=>{
@@ -4450,12 +4630,12 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
         else if(!resumeDeferred.current&&(outcome==="retryable"||outcome==="terminal"))setConnectionWarning(true);
       }).finally(()=>{
         state.pending=false;
-        if(!disposed&&alive.current){setReconnecting(false);if(sequence===syncSequence.current)setSyncing(false);if(resumeDeferred.current&&eligible())queueMicrotask(()=>resumeAtomic(true));}
+        if(!disposed&&alive.current){setReconnecting(false);if(sequence===syncSequence.current)setSyncing(false);if(resumeDeferred.current&&eligible())queueMicrotask(()=>resumeAtomic(true));completionKick.current();recoveryWake.current();}
       });
     };
     resumeKick.current=resumeAtomic;
     const resume=()=>{
-      tick();
+      tick();recoveryWake.current();
       if(ownerRef.current){resumeAtomic();return;}
       if(accessBlocked.current)return;
       const at=Date.now(),state=resumeRefreshRef.current;
@@ -4478,8 +4658,10 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
         if(alive.current&&sequence===syncSequence.current)setSyncing(false);
       });
     };
-    const visible=()=>{if(document.visibilityState==="visible")resume();};
-    const online=()=>{const at=Date.now();if(at-lastOnline<1000)return;lastOnline=at;if(ownerRef.current){receiptBatchRequested.current=true;if(resumeRefreshRef.current.pending){resumeDeferred.current=true;return;}resumeAtomic(true);}};
+    const visible=()=>{recoveryWake.current();if(document.visibilityState==="visible")resume();};
+    const online=()=>{recoveryWake.current();const at=Date.now();if(at-lastOnline<1000)return;lastOnline=at;if(ownerRef.current){completionRequested.current=true;receiptBatchRequested.current=true;if(resumeRefreshRef.current.pending){resumeDeferred.current=true;return;}resumeAtomic(true);}};
+    const offline=()=>recoveryWake.current();
+    window.addEventListener("offline",offline);
     window.addEventListener("online",online);
     const timer=window.setInterval(tick,1000);
     window.addEventListener("focus",resume);
@@ -4487,6 +4669,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
     document.addEventListener("visibilitychange",visible);
     return ()=>{
       disposed=true;recovery.cancel();resumeKick.current=()=>{};resumeDeferred.current=false;
+      window.removeEventListener("offline",offline);
       window.removeEventListener("online",online);
       window.clearInterval(timer);
       window.removeEventListener("focus",resume);
@@ -4500,7 +4683,8 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
     const owner=durableOwnerId;
     if(!owner||!durableReady()||autoReceiptGeneration.current!==receiptOwnerGeneration.current||!supportsR386AtomicSave())return;
     autoReceiptGeneration.current=null;
-    if(!hasPersistedReceipt(owner))return;
+    completionRequested.current=true;
+    if(!hasPersistedReceipt(owner)){completionKick.current();return;}
     receiptBatchRequested.current=true;
     if(resumeRefreshRef.current.pending){resumeDeferred.current=true;return;}
     resumeKick.current(true);
@@ -4508,12 +4692,27 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
 
   const baseView = useMemo(()=>result?.kind === "success" ? buildViewModel(result.today) : null,[result]);
   const baseWorkspace = useMemo(()=>workspaceResult?.kind === "success" ? buildWorkspaceViewModel(workspaceResult.workspace) : null,[workspaceResult]);
+  if(!completionBarrier.current)completionProjection.current=durableOwnerId?makeCompletionProjection(durableOwnerId,baseView,baseWorkspace):undefined;
+  const queuedCompletionChanges=useMemo(()=>{
+    if(!baseView?.localDate||!baseWorkspace||!durableOwnerId)return [] as FastChange[];
+    const parents=new Set(durableEntries.map(e=>e.queue?.predecessorId).filter(Boolean));
+    return durableEntries.flatMap(entry=>{
+      if(entry.ownerId!==durableOwnerId||entry.queue?.state!=="queued"||parents.has(entry.entryId))return [];
+      try{
+        const command=JSON.parse(entry.body) as FastCommand;
+        if(!isFastCompletion(command))return [];
+        const row=command.type==="correct-historical-execution"?baseWorkspace.statistics.rows.find(r=>r.id===command.executionId&&r.date===command.localDate&&!r.nonAchievement&&!r.recoveryBonus):entry.queue.date===baseView.localDate?[...baseView.tasks,...baseView.habits].find(r=>r.id===command.executionId):undefined;
+        return row&&row.kind===entry.queue.kind?[{command,executionId:row.id,definitionId:row.definitionId,title:row.title} satisfies FastChange]:[];
+      }catch{return [];}
+    });
+  },[baseView,baseWorkspace,durableOwnerId,durableEntries]);
+  const optimisticChanges=useMemo<FastChange[]>(()=>[...fastChanges,...queuedCompletionChanges],[fastChanges,queuedCompletionChanges]);
   const view=useMemo(()=>{
     if(!baseView)return null;
     const update=(item:ExecutionItem)=>{
       let status=item.status;
       let weight=item.weight;
-      for(const change of fastChanges){
+      for(const change of optimisticChanges){
         const command=change.command;
         if(change.definition?.id===item.definitionId)weight=change.definition.weight;
         if(change.executionId!==item.id)continue;
@@ -4526,7 +4725,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
     };
     const tasks=baseView.tasks.map(update),habits=baseView.habits.map(update);
     const date=baseView.localDate;
-    if(date)for(const {command,definition,executionId} of fastChanges){
+    if(date)for(const {command,definition,executionId} of optimisticChanges){
       if(command.type!=="create-definition"||!definition||baseWorkspace?.definitions.some(item=>command.requestId&&item.id.startsWith("definition-request:")&&item.id.endsWith(`:${command.requestId}`))||definition.startDate>date||
         definition.endDate&&definition.endDate<date||definition.scheduleKind==="OneTime"&&definition.startDate!==date||
         definition.scheduleKind==="Weekdays"&&!definition.weekdays.includes(new Date(date+"T00:00:00Z").getUTCDay()))continue;
@@ -4535,7 +4734,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
         status:definition.kind==="Habit"?"Pending":"Planned",weight:definition.weight});
     }
     return {...baseView,tasks,habits};
-  },[baseView,baseWorkspace,fastChanges]);
+  },[baseView,baseWorkspace,optimisticChanges]);
   const activityWorkspace=useMemo(()=>{
     if(!baseWorkspace)return null;
     let definitions=baseWorkspace.definitions;
@@ -4543,7 +4742,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
     let profile=baseWorkspace.profile;
     let prayerHistoryR331=baseWorkspace.prayerHistoryR331;
     let prayerAchievementR334=baseWorkspace.prayerAchievementR334;
-    for(const change of fastChanges){
+    for(const change of optimisticChanges){
       const {command,entry,definition,prayerAt}=change;
       if(command.type==="finance"&&finance&&change.submittedAt&&baseView){
         try{finance=applyFinanceOperation(finance,finance.userId,command.operation,change.submittedAt,baseView.timeZone);}
@@ -4587,7 +4786,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
         definitions=definitions.map(item=>{
           if(!matchesBeverageDefinition(item.id,change.definitionId)||item.activityLog.some(event=>event.id===entry.id))return item;
           const executionId=baseView?.localDate===entry.localDate
-            ?baseView.habits.find(execution=>execution.definitionId===item.id)?.id
+            ?baseView?.habits.find(execution=>execution.definitionId===item.id)?.id
             :undefined;
           if(!executionId&&item.id!==change.definitionId)return item;
           return {...item,activityLog:[...item.activityLog,{...entry,executionId:executionId??entry.executionId}]};
@@ -4609,13 +4808,13 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
       }
     }
     return {...baseWorkspace,finance,...(profile===undefined?{}:{profile}),definitions,prayerHistoryR331,...(prayerAchievementR334?{prayerAchievementR334}:{})};
-  },[baseWorkspace,baseView,fastChanges]);
+  },[baseWorkspace,baseView,optimisticChanges]);
   const workspace=useMemo(()=>{
     if(!activityWorkspace)return null;
     let result=activityWorkspace;
     for(const command of orderChanges){if(command.scope==='categories')result={...result,categories:command.order};else{const ranks=new Map(command.order.map((id,index)=>[id,index]));result={...result,definitions:result.definitions.map(d=>d.kind===command.scope&&ranks.has(d.id)?{...d,displayOrder:ranks.get(d.id)!}:d).sort((a,b)=>(a.displayOrder??Number.MAX_SAFE_INTEGER)-(b.displayOrder??Number.MAX_SAFE_INTEGER))};}}
     // R129: R83 optimistic projection of only persisted historical occurrences.
-    const corrections=fastChanges.filter(({command})=>command.type==="correct-historical-execution"||
+    const corrections=optimisticChanges.filter(({command})=>command.type==="correct-historical-execution"||
       command.type==="record-prayer-r331"&&command.localDate!==view?.localDate&&!!command.habitExecutionId);
     if(corrections.length)result={...result,statistics:{...result.statistics,rows:result.statistics.rows.map(row=>{
       let status=row.status;
@@ -4628,7 +4827,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
       }
       return status===row.status?row:{...row,status,credit:status==="Completed"?1:0};
     })}};
-    const pendingRecovery=fastChanges.filter(({command})=>isRecoveryCommand(command));
+    const pendingRecovery=optimisticChanges.filter(({command})=>isRecoveryCommand(command));
     if(pendingRecovery.length){
       const rows=new Map(result.statistics.rows.map(row=>[row.id,row]));
       for(const {command,entry,definitionId} of pendingRecovery){
@@ -4659,7 +4858,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
       }
       result={...result,statistics:{...result.statistics,rows:[...rows.values()]}};
     }
-    const measuredIds=new Set(fastChanges.filter(({command})=>command.type==="record-historical-progress"&&command.performedOn).map(c=>c.executionId));
+    const measuredIds=new Set(optimisticChanges.filter(({command})=>command.type==="record-historical-progress"&&command.performedOn).map(c=>c.executionId));
     if(measuredIds.size)result={...result,statistics:{...result.statistics,rows:result.statistics.rows.map(row=>{
       if(!measuredIds.has(row.id))return row;
       const d=result.definitions.find(x=>x.id===row.definitionId),score=d&&measuredRecoveryScoreR288(d.activityLog,row.id);
@@ -4667,9 +4866,9 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
       return score&&performed?{...row,status:score.finished?"Completed":row.status,amount:score.amount,credit:score.credit,completionDate:performed,recoveredWeight:row.weight*score.recoveredShare}:row;
     })}};
     const date=view?.localDate;
-    if(view&&date&&fastChanges.length){
-      const affectedExecutions=new Set(fastChanges.filter(change=>!["correct-historical-execution","record-historical-progress"].includes(change.command.type)).map(change=>change.executionId));
-      const changedDefinitions=new Set(fastChanges.filter(change=>change.definition).map(change=>change.definitionId));
+    if(view&&date&&optimisticChanges.length){
+      const affectedExecutions=new Set(optimisticChanges.filter(change=>!["correct-historical-execution","record-historical-progress"].includes(change.command.type)).map(change=>change.executionId));
+      const changedDefinitions=new Set(optimisticChanges.filter(change=>change.definition).map(change=>change.definitionId));
       const currentRows=new Map(result.statistics.rows.filter(row=>row.date===date).map(row=>[row.id,row]));
       const definitions=new Map(result.definitions.map(item=>[item.id,item]));
       for(const item of [...view.tasks,...view.habits]){
@@ -4695,7 +4894,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
       ]}};
     }
     return result;
-  },[activityWorkspace,orderChanges,fastChanges,view]);
+  },[activityWorkspace,orderChanges,optimisticChanges,view]);
 
 
   // A Personal Day may end independently of the next-prayer refresh.
@@ -4721,12 +4920,19 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
     const key=civilDue?`civil:${civilDate}`:dayDue?`day:${dayBoundaryEndAt}`:`prayer:${at}`;
     if(state.key===key&&nowMs-state.lastAttempt<30_000)return;
     state.key=key;state.lastAttempt=nowMs;state.pending=true;
-    void refresh().finally(()=>{state.pending=false;if(resumeDeferred.current)resumeKick.current(true);});
+    void refresh().finally(()=>{state.pending=false;if(resumeDeferred.current)resumeKick.current(true);completionKick.current();recoveryWake.current();});
   }, [nowMs,view?.nextPrayer?.at,dayBoundaryEndAt]);
 
   const runCommand = async (command: NoorPersonalCommandInput, background=false, intent?:R386CommandIntent, onReply?:(reply:NoorPersonalCommandReply)=>void, retryDirect?:DirectReceipt): Promise<boolean> => {
     if(accessBlocked.current||logoutInFlight.current)return false;
     const submittedOwner=ownerRef.current;
+    const submittedGeneration=receiptOwnerGeneration.current;
+    if(completionBarrier.current){
+      completionWaitingLegacy.current++;
+      try{while(completionBarrier.current)await completionBarrier.current;}
+      finally{completionWaitingLegacy.current--;}
+    }
+    if(!alive.current||accessBlocked.current||logoutInFlight.current||submittedOwner!==ownerRef.current||submittedGeneration!==receiptOwnerGeneration.current)return false;
     const previous=commandTail.current;
     let release!:()=>void;
     const turn=new Promise<void>(resolve=>{release=resolve;});
@@ -4737,7 +4943,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
     if(!background)setBusy(true);
     setActionError(null);
     try {
-      if(!alive.current||accessBlocked.current||logoutInFlight.current||submittedOwner!==ownerRef.current)return false;
+      if(!alive.current||accessBlocked.current||logoutInFlight.current||submittedOwner!==ownerRef.current||submittedGeneration!==receiptOwnerGeneration.current)return false;
       let direct=retryDirect;
       if(!intent&&directReceiptRef.current&&directReceiptRef.current!==retryDirect){
         setActionError("يوجد طلب حفظ سابق لم يتأكد. أعد محاولة الطلب أولًا.");return false;
@@ -4748,23 +4954,37 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
         if(direct.owner!==submittedOwner||!direct.intent.requestId||!direct.intent.requiresAtomic)return false;
       }else if(retryDirect){setActionError("تعذر التحقق من إيصال الحفظ. لم يُرسل الطلب.");return false;}
       const wireIntent=intent??direct?.intent;
-      const reply = await (wireIntent?sendR386CommandIntent(wireIntent,fetch,75000):sendNoorPersonalCommandDetailed(command));
-      if(!alive.current||accessBlocked.current||logoutInFlight.current||submittedOwner!==ownerRef.current)return false;
+      activeDirect.current=direct??null;
+      activeLegacy.current=wireIntent?null:command;
+      let reply:NoorPersonalCommandReply;
+      try {
+        reply=await (wireIntent?sendR386CommandIntent(wireIntent,fetch,75000):sendNoorPersonalCommandDetailed(command));
+      } finally {
+        activeDirect.current=null;activeLegacy.current=null;
+      }
+      if(!alive.current||accessBlocked.current||logoutInFlight.current||submittedOwner!==ownerRef.current||submittedGeneration!==receiptOwnerGeneration.current)return false;
       if(direct){
         if(reply.kind==="unavailable")rememberDirectReceipt(direct);
         else if(directReceiptRef.current===direct)rememberDirectReceipt(null);
       }
+      // Rejection is not proof of an earlier uncertain commit. Preserve the
+      // direct receipt and skip legacy settlement/deletion callbacks on expiry.
+      if(reply.rejectionStatus===401||reply.rejectionStatus===403){blockAccess(reply.rejectionStatus===401?"session-required":"forbidden");return false;}
       onReply?.(reply);
       if (reply.kind !== "success") {
+        if(reply.kind==="conflict"&&command.type==="set-execution-completed"){
+          // New user intent must not reuse a snapshot that lost a CAS race.
+          trustedTodayRef.current=null; // retry will read a fresh snapshot explicitly
+        }
         if(reply.kind==="conflict" &&
           (command.type==="edit-task-general-note"||command.type==="edit-task-session-note")){
           // Keep mounted dirty editors intact. Fetch only the newer workspace:
           // a full-page reload could discard unsaved private notes.
           const epoch=++refreshEpoch.current;
           const newer=await fetchLatestNoorPersonalWorkspaceAfterConflict();
-          if(epoch===refreshEpoch.current&&newer.kind==="success"){
-            setWorkspaceResult(newer);
-          }
+          if(epoch!==refreshEpoch.current||accessBlocked.current||!alive.current)return false;
+          if(newer.kind==="unavailable"&&newer.rejectionStatus){blockAccess(newer.rejectionStatus===401?"session-required":"forbidden");return false;}
+          if(newer.kind==="success")setWorkspaceResult(newer);
         }
         setActionError(reply.kind === "conflict" ? "تعذر تنفيذ التغيير بسبب تعارض في الحالة الحالية."
           : wireIntent && reply.rejectionStatus!==undefined ? "رفض الخادم محاولة الحفظ الحالية. لا يؤكد ذلك مصير أي محاولة سابقة."
@@ -4773,6 +4993,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
         return false;
       }
       ++refreshEpoch.current;
+      if(command.type==="set-execution-completed")trustedTodayRef.current=null;
       if(command.type==="set-account-location"){
         const current=await refresh(command.city);
         if(!current)setActionError("تم حفظ الموقع، وتعذّر تحديث المواقيت. أعد الاتصال لاسترجاعها.");
@@ -4781,10 +5002,22 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
       const returnedWorkspace=buildWorkspaceViewModel(reply.workspace);
       const returnedExecution=executionItems(reply.executions);
       if(returnedWorkspace && returnedExecution){
-        if(isDefinitionSave(command)&&reply.materializationRequired&&await refresh())return true;
+        if(isDefinitionSave(command)&&reply.materializationRequired){
+          const refreshed=await refresh();
+          // The command ACK remains valid, but do not resurrect protected data.
+          if(refreshed||accessBlocked.current||!alive.current||submittedOwner!==ownerRef.current||submittedGeneration!==receiptOwnerGeneration.current)return true;
+        }
         setWorkspaceResult({kind:"success",workspace:reply.workspace});
         const matchingDay=result?.kind==="success" && isRecord(result.today) && isRecord(result.today.personalDay) && result.today.personalDay.id===reply.personalDayId;
-        if(matchingDay)setResult(previous=>previous?.kind==="success"&&isRecord(previous.today)?{kind:"success",today:{...previous.today,tasks:returnedExecution.filter(e=>e.kind==="Task"),habits:returnedExecution.filter(e=>e.kind==="Habit")}}:previous);
+        if(matchingDay&&Array.isArray(reply.executions)&&result?.kind==="success"&&isRecord(result.today)){
+          // Keep full authorized DailyExecutionInstance metadata. The display
+          // conversion strips version/day and is unsuitable for the next CAS.
+          const tasks=reply.executions.filter(e=>isRecord(e)&&e.kind==="Task");
+          const habits=reply.executions.filter(e=>isRecord(e)&&e.kind==="Habit");
+          trustedTodayRef.current={...result.today,tasks,habits};
+          setResult(previous=>previous?.kind==="success"&&isRecord(previous.today)
+            ?{kind:"success",today:{...previous.today,tasks,habits}}:previous);
+        }
         if(reply.materializationRequired || !matchingDay){
           if(!isDefinitionSave(command)||!reply.materializationRequired)refreshInBackground();
         }
@@ -4798,10 +5031,11 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
       if(commandTail.current===turn){
         commandTail.current=null;
         commandInFlight.current=false;
-        queueMicrotask(()=>{if(alive.current){void drainFast();void drainOrder();}});
+        queueMicrotask(()=>{if(alive.current){void drainFast();void drainOrder();completionKick.current();}});
       }
       release();
       if(resumeDeferred.current)queueMicrotask(()=>resumeKick.current(true));
+      recoveryWake.current();
     }
   };
 
@@ -4821,14 +5055,17 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
     }finally{directRetryRunning.current=false;if(alive.current)setDirectRetrying(false);}
   };
   const drainOrder=async()=>{
-    if(orderRunning.current||commandInFlight.current||durableWriteInFlight.current||!alive.current)return;orderRunning.current=true;
-    try{while(orderQueue.current.length&&alive.current){const command=orderQueue.current[0]!;let ok=false;try{ok=await runCommand(command,true);}catch{ok=false;}
-      orderQueue.current.shift();if(!alive.current)break;
+    if(accessBlocked.current||logoutInFlight.current||orderRunning.current||commandInFlight.current||durableWriteInFlight.current||!alive.current)return;orderRunning.current=true;
+    try{while(orderQueue.current.length&&alive.current&&!accessBlocked.current&&!logoutInFlight.current){const command=orderQueue.current[0]!;let ok=false;try{ok=await runCommand(command,true);}catch{ok=false;}
+      // Preserve the exact remaining queue on access loss; never resume it blindly.
+      if(accessBlocked.current||logoutInFlight.current||!alive.current)break;
+      orderQueue.current.shift();
       if(!ok){orderQueue.current=orderQueue.current.filter(c=>c.scope!==command.scope);setOrderError("تعذر حفظ الترتيب. أُعيد هذا القسم لآخر ترتيب مؤكد؛ يمكنك المحاولة مجددًا.");}
       setOrderChanges([...orderQueue.current]);
-    }}finally{orderRunning.current=false;if(resumeDeferred.current)resumeKick.current(true);}
+    }}finally{orderRunning.current=false;if(resumeDeferred.current)resumeKick.current(true);completionKick.current();recoveryWake.current();}
   };
   const controlCommand=async(command:NoorPersonalCommandInput):Promise<boolean>=>{
+    if(accessBlocked.current||logoutInFlight.current)return false;
     if(command.type!=='reorder-display')return fastCommand(command);
     const active=orderRunning.current?orderQueue.current[0]:undefined;
     const unsent=orderQueue.current.find(c=>c!==active&&c.scope===command.scope);
@@ -4871,11 +5108,30 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
     // write without revalidating the current UI projection. Legacy behavior
     // remains unchanged. The immutable serialized intent is the retry unit.
     const wasAttempted=!!change.atomicAttempt;
+    // Historical ambiguous commands are receipt-inspection only. Do not replay them.
+    if(change.atomicAttempt?.command.type==="correct-historical-execution")return false;
     delete change.receiptRejected;
     if(!change.atomicAttempt&&supportsR386AtomicSave()){
-      change.atomicAttempt={intent:createR386CommandIntent(command),command};
+      let firstIntentCommand=command;
+      if(command.type==="set-execution-completed"){
+        const owner=ownerRef.current;
+        const generation=receiptOwnerGeneration.current;
+        let guarded=owner?guardCompletionIntent(trustedTodayRef.current,owner,command):null;
+        if(!guarded&&owner&&!accessBlocked.current&&!logoutInFlight.current){
+          // Only a new, explicitly queued intent may re-read stale metadata.
+          // Never alter an existing requestId/body, and don't add reads on 409.
+          const fresh=await refresh();
+          if(fresh&&isDurableOwnerCurrent(owner,generation))guarded=guardCompletionIntent(trustedTodayRef.current,owner,command);
+        }
+        if(!guarded){
+          setActionError("تعذر إثبات حالة ونسخة اليوم الحالية. أعد الاتصال قبل حفظ اختيار جديد؛ لم نرسل طلبًا.");
+          return false;
+        }
+        firstIntentCommand=guarded;
+      }
+      change.atomicAttempt={intent:createR386CommandIntent(firstIntentCommand),command:firstIntentCommand};
       change.atomicOwner=ownerRef.current;
-      if(command.type==="set-execution-completed")change.completionOwner=ownerRef.current;
+      if(isFastCompletion(command))change.completionOwner=ownerRef.current;
     }
     const attempt=change.atomicAttempt;
     if(attempt&&(!change.atomicOwner||change.atomicOwner!==ownerRef.current||!attempt.intent.requestId||!attempt.intent.requiresAtomic||!supportsR386AtomicSave())){
@@ -4912,7 +5168,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
       }
       let rejectedFirstCompletion=false;
       const ok=await runCommand(attempt.command,true,attempt.intent,reply=>{
-        if(attempt.command.type==="set-execution-completed"){
+        if(isFastCompletion(attempt.command)){
           // These statuses reject this attempt only. A prior ambiguous request
           // must retain the original ID/body, even after a later rejection.
           rejectedFirstCompletion=!wasAttempted&&(reply.kind==="conflict"||reply.rejectionStatus!==undefined);
@@ -4943,8 +5199,8 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
     }
   };
   const drainFast=async()=>{
-    if(fastRunning.current||commandInFlight.current||durableWriteInFlight.current||!alive.current)return;fastRunning.current=true;
-    try{while(fastQueue.current.length&&alive.current){
+    if(accessBlocked.current||logoutInFlight.current||fastRunning.current||commandInFlight.current||durableWriteInFlight.current||!alive.current)return;fastRunning.current=true;
+    try{while(fastQueue.current.length&&alive.current&&!accessBlocked.current&&!logoutInFlight.current){
       const change=fastQueue.current[0]!;let ok=false;
       const durableGeneration=queuedDurableGenerations.current.get(change);
       const sameQueuedOwner=()=>durableGeneration===undefined||durableGeneration===receiptOwnerGeneration.current;
@@ -4952,8 +5208,10 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
         if(!sameQueuedOwner())throw Error("OUTBOX_OWNER_CHANGED");
         if(change.beforeSave){
           await change.beforeSave();
-          if(!sameQueuedOwner())throw Error("OUTBOX_OWNER_CHANGED");
+          // Completed callback must not be repeated during later review.
           delete change.beforeSave;
+          if(accessBlocked.current||logoutInFlight.current)break;
+          if(!sameQueuedOwner())throw Error("OUTBOX_OWNER_CHANGED");
         }
         if(change.atomicAttempt){
           ok=await dispatchFast(change,change.atomicAttempt.command);
@@ -4963,7 +5221,9 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
         }else if(supportsR386AtomicSave())ok=await dispatchFast(change,change.command);
         else ok=await runCommand(change.command,true);
       }catch{ok=false;}
-      fastQueue.current.shift();if(!alive.current)break;
+      // Keep remaining commands and uncertain IDs for owner-bound review.
+      if(accessBlocked.current||logoutInFlight.current||!alive.current)break;
+      fastQueue.current.shift();
       if(!sameQueuedOwner()){
         setFastChanges([...fastQueue.current]);
         continue;
@@ -4972,8 +5232,8 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
       let latestFailedCompletion:FastChange|undefined;
       if(!ok&&isFastCompletion(change.command)){
         const next=fastQueue.current.filter(c=>c.executionId===change.executionId&&isFastCompletion(c.command)).at(-1);
-        if(change.command.type==="set-execution-completed"&&next?.command.type==="set-execution-completed"){
-          latestFailedCompletion={...next,completionPredecessor:change,completionOwner:change.completionOwner??ownerRef.current};
+        if(next&&isFastCompletion(next.command)&&sameCompletionTarget(change.command,next.command)){
+          latestFailedCompletion=change.command.type==="correct-historical-execution"&&!change.atomicAttempt?next:{...next,completionPredecessor:change,completionOwner:change.completionOwner??ownerRef.current};
         }
         // Do not dispatch dependent mutations against an uncertain predecessor.
         fastQueue.current=fastQueue.current.filter(c=>c.executionId!==change.executionId||!isFastCompletion(c.command));
@@ -4993,7 +5253,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
       if(!ok&&!newerChoice)setFailedChanges(previous=>[...previous.filter(c=>fastFailureKey(c)!==fastFailureKey(change)),latestFailedCompletion??change,...dependent]);
     
     }}
-    finally{fastRunning.current=false;if(resumeDeferred.current)resumeKick.current(true);}
+    finally{fastRunning.current=false;if(resumeDeferred.current)resumeKick.current(true);completionKick.current();recoveryWake.current();}
   };
   const hasUnresolvedFastReceipt=(change:FastChange):boolean=>failedChanges.some(item=>item!==change&&fastFailureKey(item)===fastFailureKey(change)&&!!item.atomicAttempt);
   const appendFastChange=(change:FastChange)=>{
@@ -5035,23 +5295,21 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
     flushSync(()=>setFastChanges([...fastQueue.current]));void drainFast();
   };
   // Explicit receipt verification never sends a write or an unsubmitted successor.
-  const verifyCompletionReceipt=async(change:FastChange)=>{
+  const verifyCompletionReceipt=async(change:FastChange, persisted=false)=>{
     const owner=ownerRef.current,previous=change.completionPredecessor??change,attempt=previous.atomicAttempt;
-    if((change.completionPredecessor&&change.completionOwner!==owner)||change.command.type!=="set-execution-completed"||attempt?.command.type!=="set-execution-completed"||!attempt.intent.requestId||!owner||previous.atomicOwner!==owner||!supportsR386AtomicSave()||receiptInspectingRef.current||accessBlocked.current||logoutInFlight.current||commandInFlight.current||durableWriteInFlight.current||fastRunning.current||orderRunning.current||fastQueue.current.length||orderQueue.current.length||resumeRefreshRef.current.pending||prayerRefreshRef.current.pending)return;
+    if((change.completionPredecessor&&change.completionOwner!==owner)||!isFastCompletion(change.command)||!attempt||!isFastCompletion(attempt.command)||!sameCompletionTarget(change.command,attempt.command)||!attempt.intent.requestId||!owner||previous.atomicOwner!==owner||!supportsR386AtomicSave()||receiptInspectingRef.current||accessBlocked.current||logoutInFlight.current||commandInFlight.current||durableWriteInFlight.current||fastRunning.current||orderRunning.current||fastQueue.current.length||orderQueue.current.length||resumeRefreshRef.current.pending||prayerRefreshRef.current.pending)return;
     const requestId=attempt.intent.requestId,entry=durableEntries.find(item=>item.ownerId===owner&&item.entryId===requestId&&item.requestId===requestId&&item.body===attempt.intent.body);
     if(!entry)return;
+    const candidate:ReceiptBatchCandidate={owner,intent:attempt.intent,command:attempt.command,entry,...(change.completionPredecessor?{latest:change.command,latestHasBeforeSave:!!change.beforeSave}:{})};
+    if(!eligibleReceipt(candidate,owner))return;
     const generation=receiptOwnerGeneration.current,epoch=++refreshEpoch.current;
     receiptInspectingRef.current=change.executionId;setReceiptInspecting(change.executionId);
     const sameMount=()=>alive.current&&!accessBlocked.current&&!logoutInFlight.current&&ownerRef.current===owner&&receiptOwnerGeneration.current===generation;
-    const current=()=>sameMount()&&refreshEpoch.current===epoch&&failedChangesRef.current.includes(change)&&previous.atomicAttempt===attempt;
+    const current=()=>sameMount()&&refreshEpoch.current===epoch&&(persisted?durableEntriesRef.current.some(item=>item.ownerId===owner&&item.entryId===entry.entryId&&item.body===entry.body):failedChangesRef.current.includes(change))&&previous.atomicAttempt===attempt;
     // An explicit receipt read must enforce the same session fence as resume.
     // The encrypted entry remains intact; no replay or projection is applied.
-    const fenceReceiptAccess=(kind:string)=>{
-      if(!current())return;
-      accessBlocked.current=true;++refreshEpoch.current;resumeDeferred.current=false;
-      invalidateNoorPersonalReads();materializedBeverages.current=null;
-      setResult(null);setWorkspaceResult(null);
-      setResumeAccessBlocked(kind==="session-required"?"انتهت صلاحية الجلسة. سجّل الدخول من جديد.":"تعذر التحقق من صلاحية الوصول. سجّل الدخول من جديد.");
+    const fenceReceiptAccess=(kind:AccessBlockKind)=>{
+      if(current())blockAccess(kind);
     };
     try{
       const checked=await inspectR386CommandReceipt(attempt.intent);
@@ -5065,14 +5323,15 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
       if(read.kind==="session-required"||read.kind==="forbidden"||read.kind==="owner-mismatch"||read.kind==="setup-required"){fenceReceiptAccess(read.kind);return;}
       if(read.kind!=="ready"||!isRecord(read.snapshot.workspace)||!isRecord(read.snapshot.workspace.finance)||read.snapshot.workspace.finance.userId!==owner){setActionError("تأكد إيصال الحفظ، لكن تعذر تحديث العرض بأمان. لم يُحذف الطلب.");return;}
       const confirmedView=buildViewModel(read.snapshot),confirmedWorkspace=buildWorkspaceViewModel(read.snapshot.workspace);
-      const execution=confirmedView&&[...confirmedView.tasks,...confirmedView.habits].find(item=>item.id===change.executionId);
-      const candidate:ReceiptBatchCandidate={owner,intent:attempt.intent,command:attempt.command,entry,...(change.completionPredecessor?{latest:change.command,latestHasBeforeSave:!!change.beforeSave}:{})};
-      const disposition=receiptDisposition({candidate,outcome:"acknowledged"},execution?.status,current(),execution?.kind);
+      const historical=confirmedView&&confirmedWorkspace&&candidate.command.type==="correct-historical-execution"?historicalCompletionProjection(candidate.command,confirmedView.localDate,[...confirmedView.tasks,...confirmedView.habits],confirmedWorkspace.statistics.rows):undefined;
+      const execution=candidate.command.type==="correct-historical-execution"?historical:confirmedView&&[...confirmedView.tasks,...confirmedView.habits].find(item=>item.id===change.executionId);
+      const disposition=receiptDisposition({candidate,outcome:"acknowledged"},execution?.status,current(),execution?.kind,historical?.localDate);
       if(!confirmedView||!confirmedWorkspace||disposition==="retain"){setActionError("تأكد إيصال الحفظ، لكن العرض الحالي لم يتطابق معه. بقي الطلب للمراجعة.");return;}
       materializedBeverages.current={view:confirmedView,workspace:confirmedWorkspace};
       setResult({kind:"success",today:read.snapshot});setWorkspaceResult({kind:"success",workspace:read.snapshot.workspace});
       // Delete only this exact owner/request after receipt and compatible projection.
-      await deleteNoorDurableOutboxEntry(owner,entry.entryId);
+      if(!await settleDurableReceipt(owner,entry.entryId,entry.body,current))return;
+      completionRequested.current=true;
       if(sameMount()){
         // An independent write may advance refreshEpoch during IDB deletion.
         // The verified original entry is already gone: settle only its own notice,
@@ -5087,14 +5346,152 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
         if(current())setActionError(disposition==="clear-confirmed"?null:"تأكد الحفظ السابق. آخر اختيار لم يُرسل بعد.");
       }
     }catch{if(current())setActionError("تعذر إكمال التحقق بأمان. لا تُكرر عملية الحفظ.");}
-    finally{receiptInspectingRef.current=null;if(alive.current)setReceiptInspecting(null);}
+    finally{receiptInspectingRef.current=null;if(alive.current){setReceiptInspecting(null);completionKick.current();recoveryWake.current();}}
+  };
+  // One controller per authenticated generation; only drain holds the write
+  // barrier. Local acceptance remains independent of network latency.
+  const queueControllerFor=(owner:string,generation:number)=>{
+    if(completionController.current?.generation===generation)return completionController.current.controller;
+    const current=()=>isDurableOwnerCurrent(owner,generation);
+    let rawSnapshot:UnknownRecord|null=null;
+    const install=(snapshot:UnknownRecord):CanonicalProjection|undefined=>{
+      if(!current()||!isRecord(snapshot.personalDay)||snapshot.personalDay.userId!==owner)return undefined;
+      const v=buildViewModel(snapshot),w=buildWorkspaceViewModel(snapshot.workspace),projection=makeCompletionProjection(owner,v,w);
+      if(!projection||!v||!w)return undefined;
+      rawSnapshot=snapshot;trustedTodayRef.current=snapshot;completionProjection.current=projection;
+      materializedBeverages.current={view:v,workspace:w};
+      setResult({kind:"success",today:snapshot});setWorkspaceResult({kind:"success",workspace:snapshot.workspace});setConnectionWarning(false);
+      return projection;
+    };
+    const fence=(kind:AccessBlockKind)=>{
+      if(current())blockAccess(kind);
+    };
+    const read=async():Promise<CanonicalProjection|undefined>=>{
+      if(!current()||!completionBarrier.current||navigator.onLine===false)return undefined;
+      invalidateNoorPersonalReads();
+      const reply=await fetchNoorPersonalResumeToday(owner,new AbortController().signal);
+      if(!current())return undefined;
+      if(reply.kind==="session-required"||reply.kind==="forbidden"||reply.kind==="owner-mismatch"||reply.kind==="setup-required"){fence(reply.kind);return undefined;}
+      return reply.kind==="ready"?install(reply.snapshot):undefined;
+    };
+    const controller=createNoorCompletionQueueController({
+      ownerId:owner,isCurrent:current,isOnline:()=>navigator.onLine!==false,
+      currentProjection:()=>completionProjection.current,freshProjection:read,
+      makeIntent:command=>createR386CommandIntent(command),
+      guardDaily:command=>guardCompletionIntent(rawSnapshot,owner,command),
+      dispatch:async intent=>{
+        if(!current()||!completionBarrier.current||navigator.onLine===false)return {kind:"unconfirmed"};
+        // Exact claimed ID/body, no legacy persistence or regenerated intent.
+        const reply=await sendR386CommandIntent(intent,fetch,75000);
+        if(!current())return {kind:"unconfirmed"};
+        if(reply.rejectionStatus===401||reply.rejectionStatus===403){
+          const kind=reply.rejectionStatus===401?"session-required":"forbidden";
+          fence(kind);return {kind};
+        }
+        if(intent.requestId)localCompletionOutcomes.current.set(intent.requestId,reply.kind==="success"?"acknowledged":reply.kind==="conflict"?"conflict":reply.rejectionStatus!==undefined?"rejected":"unknown");
+        if(reply.kind!=="success"){
+          if(reply.kind==="conflict"){rawSnapshot=null;trustedTodayRef.current=null;}
+          return {kind:reply.kind==="conflict"?"conflict":reply.rejectionStatus!==undefined?"rejected":"unconfirmed"};
+        }
+        const executions=executionItems(reply.executions);
+        const rows=reply.executions;
+        if(rawSnapshot&&isRecord(rawSnapshot.personalDay)&&reply.personalDayId===rawSnapshot.personalDay.id&&
+          executions&&reply.workspace&&!reply.materializationRequired&&Array.isArray(rows)&&
+          rows.every(row=>isRecord(row)&&row.userId===owner&&row.personalDayId===reply.personalDayId&&
+            Number.isSafeInteger(row.version)&&Number(row.version)>=0)){
+          const projection=install({...rawSnapshot,
+            tasks:rows.filter(e=>e.kind==="Task"),
+            habits:rows.filter(e=>e.kind==="Habit"),workspace:reply.workspace});
+          if(projection)return {kind:"acknowledged",projection,preflightNext:true};
+        }
+        // A 204/incomplete ACK must not delete the local entry without proof.
+        const projection=await read();
+        return projection?{kind:"acknowledged",projection}:{kind:"acknowledged"};
+      },
+    });
+    completionController.current={generation,controller};return controller;
+  };
+  const drainCompletionQueue=async()=>{
+    const owner=ownerRef.current,generation=receiptOwnerGeneration.current;
+    if(recoverySuspended.current||document.visibilityState!=="visible"||!completionRequested.current||!owner||!durableReady()||!supportsR386AtomicSave()||!isDurableOwnerCurrent(owner,generation)||navigator.onLine===false||completionAccepting.current||completionBarrier.current||commandInFlight.current||durableWriteInFlight.current||fastRunning.current||orderRunning.current||fastQueue.current.length||orderQueue.current.length||resumeRefreshRef.current.pending||prayerRefreshRef.current.pending||receiptInspectingRef.current)return;
+    completionRequested.current=false;
+    const dueQueued=new Set(recoveryPolicy.current.plan(recoveryItems(owner),Date.now(),true).queued);
+    if(!dueQueued.size)return;
+    let release!:()=>void;
+    completionBarrier.current=new Promise<void>(resolve=>{release=resolve;});
+    durableWriteInFlight.current=true;++refreshEpoch.current;setCompletionDrainActive(true);
+    let inspectAfter=false;
+    try{
+      const outcome=await queueControllerFor(owner,generation).drain(durableEntriesRef.current,dueQueued);
+      if(isDurableOwnerCurrent(owner,generation)){
+        const revision=durableRevision.current;
+        const entries=await listNoorDurableOutboxEntries(owner);
+        if(isDurableOwnerCurrent(owner,generation)){
+          if(revision===durableRevision.current)publishDurableEntries(entries);
+          else completionRequested.current=true;
+          recoveryPolicy.current.record(recoveryItems(owner),"queued",outcome.attemptedQueuedIds,Date.now(),Boolean(navigator.onLine)&&document.visibilityState==="visible"&&outcome.kind!=="stale"&&outcome.kind!=="offline");
+          inspectAfter=outcome.claimed>outcome.acknowledged+outcome.conflicts;
+          if(outcome.conflicts)setActionError("رفض الخادم الحفظ بسبب تعارض. يمكنك المحاولة مجددًا بعد تحديث حالة التنفيذ.");
+          if(outcome.kind==="storage-failed"){
+            if(!outcome.attemptedQueuedIds.length)recoverySuspended.current=true;
+            setActionError("تعذر إكمال الحفظ المحلي بأمان. بقيت الطلبات الموجودة للمراجعة.");
+          }
+        }
+      }
+    }catch{
+      if(isDurableOwnerCurrent(owner,generation)){recoverySuspended.current=true;setActionError("تعذر تحديث سجل الحفظ المحلي. لم يُحذف أي طلب غير مؤكد.");}
+    }finally{
+      completionBarrier.current=null;durableWriteInFlight.current=false;release();
+      if(alive.current){
+        setCompletionDrainActive(false);
+        queueMicrotask(()=>{
+          if(!alive.current)return;
+          void drainFast();void drainOrder();
+          if(inspectAfter&&isDurableOwnerCurrent(owner,generation)){receiptBatchRequested.current=true;resumeKick.current(true);}
+          else if(resumeDeferred.current)resumeKick.current(true);
+          completionKick.current();recoveryWake.current();
+        });
+      }
+    }
+  };
+  completionKick.current=()=>{void drainCompletionQueue();};
+  const acceptCompletion=async(command:FastCompletion):Promise<boolean>=>{
+    const owner=ownerRef.current,generation=receiptOwnerGeneration.current;
+    if(!owner||!isDurableOwnerCurrent(owner,generation)||!durableReady())return false;
+    if(fastQueue.current.some(c=>c.executionId===command.executionId)||failedChangesRef.current.some(c=>c.executionId===command.executionId)||
+      (directReceiptRef.current&&isFastCompletion(directReceiptRef.current.command)&&directReceiptRef.current.command.executionId===command.executionId)){
+      setActionError("يوجد طلب سابق لهذا التنفيذ يحتاج إلى التحقق أولًا.");return false;
+    }
+    const id=command.executionId,targets=completionAcceptingTargets.current;
+    targets.set(id,(targets.get(id)??0)+1);completionAccepting.current++;
+    try{
+      const entry=await queueControllerFor(owner,generation).accept(command);
+      if(!isDurableOwnerCurrent(owner,generation))return false;
+      publishDurableEntries([...durableEntriesRef.current.filter(e=>e.entryId!==entry.entryId),entry]);
+      completionRequested.current=true;
+      return true;
+    }catch{
+      if(isDurableOwnerCurrent(owner,generation))setActionError("لم يتأكد حفظ هذا الاختيار محليًا. لم يُرسل طلب جديد.");
+      return false;
+    }finally{
+      const count=targets.get(id)??0;if(count<=1)targets.delete(id);else targets.set(id,count-1);
+      completionAccepting.current--;completionKick.current();recoveryWake.current();
+    }
   };
   const fastCommand=async(command:NoorPersonalCommandInput,beforeSave?:()=>Promise<void>):Promise<boolean>=>{
+    if(accessBlocked.current||logoutInFlight.current)return false;
     if(!canQueueDurable(command))return false;
-    if(command.type==="set-execution-completed"){
+    if(isFastCompletion(command)&&supportsR386AtomicSave()&&!beforeSave)return acceptCompletion(command);
+    // A legacy callback cannot bypass the new same-execution chain.
+    if("executionId" in command&&typeof command.executionId==="string"&&(completionAcceptingTargets.current.has(command.executionId)||durableEntriesRef.current.some(entry=>{
+      if(!entry.queue||entry.ownerId!==ownerRef.current)return false;
+      try{return JSON.parse(entry.body).executionId===command.executionId;}catch{return true;}
+    }))){setActionError("يوجد تغيير منتظر لهذا التنفيذ. سيبقى محفوظًا محليًا حتى يتأكد الحفظ.");return false;}
+    if(isFastCompletion(command)){
       if(receiptInspectingRef.current===command.executionId||receiptBatchTargets.current.has(command.executionId)){setActionError("انتظر انتهاء التحقق من إيصال الحفظ.");return false;}
-      const unresolved=failedChanges.find(c=>c.executionId===command.executionId&&c.command.type==="set-execution-completed"&&(c.completionPredecessor||c.atomicAttempt));
+      const unresolved=failedChangesRef.current.find(c=>c.executionId===command.executionId&&isFastCompletion(c.command)&&(c.completionPredecessor||c.atomicAttempt));
       if(unresolved){
+        if(!isFastCompletion(unresolved.command)||!sameCompletionTarget(command,unresolved.command)){setActionError("يوجد حفظ سابق غير مؤكد لهذا التنفيذ. تحقق من إيصال الحفظ القديم أولًا.");return false;}
         // A lone uncertain atomic write needs the same receipt fence as a failed predecessor.
         const {atomicAttempt:_,beforeSave:__,completionPredecessor,completionOwner,...rest}=unresolved;
         const latest:FastChange={...rest,command,completionPredecessor:completionPredecessor??unresolved,
@@ -5242,7 +5639,8 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
     let actualCommand:FastCommand=command;
     const active=fastRunning.current?fastQueue.current[0]:undefined;
     if(isFastCompletion(command)&&execution){
-      const activeHere=active?.executionId===execution.id&&isFastCompletion(active.command)?active:undefined;
+      const activeHere=active?.executionId===execution.id&&isFastCompletion(active.command)&&sameCompletionTarget(active.command,command)?active:undefined;
+      if(fastQueue.current.some(c=>c.executionId===execution.id&&isFastCompletion(c.command)&&!sameCompletionTarget(c.command,command)))return false;
       const effective=activeHere&&isFastCompletion(activeHere.command)?activeHere.command.completed:execution.status==='Completed';
       // For a queued historical toggle, expect the status produced by the in-flight correction.
       if(command.type==='correct-historical-execution'){
@@ -5271,8 +5669,53 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
     flushSync(()=>setFastChanges([...fastQueue.current]));void drainFast();return true;
   };
 
+  // One finite recovery wake at a time; no interval or focus-triggered budget reset.
+  const recoveryIdle=()=>!!ownerRef.current&&durableReady()&&supportsR386AtomicSave()&&alive.current&&!accessBlocked.current&&!logoutInFlight.current&&navigator.onLine!==false&&document.visibilityState==="visible"&&!completionAccepting.current&&!completionBarrier.current&&!commandInFlight.current&&!durableWriteInFlight.current&&!fastRunning.current&&!orderRunning.current&&!fastQueue.current.length&&!orderQueue.current.length&&!resumeRefreshRef.current.pending&&!prayerRefreshRef.current.pending&&!receiptInspectingRef.current;
+  recoveryWake.current=()=>{if(alive.current)setRecoveryPulse(n=>n+1);};
+  useEffect(()=>{
+    const owner=durableOwnerId;
+    const idle=!!owner&&recoveryIdle();
+    const items=owner?recoveryItems(owner):[];
+    const plan=recoveryPolicy.current.plan(items,Date.now(),idle);
+    const next={owner:owner??null,ids:plan.exhausted,open:plan.showNotice&&!recoverySuspended.current};
+    setRecoveryDisplay(prev=>prev.owner===next.owner&&prev.open===next.open&&prev.ids.join("|")===next.ids.join("|")?prev:next);
+    if(!owner||!idle||recoverySuspended.current)return;
+    if(plan.receipts.length){receiptBatchRequested.current=true;resumeKick.current(true);return;}
+    if(plan.queued.length){completionRequested.current=true;completionKick.current();return;}
+    if(plan.nextAt!==null){
+      const timer=window.setTimeout(()=>recoveryWake.current(),Math.max(1,plan.nextAt-Date.now()));
+      return ()=>window.clearTimeout(timer);
+    }
+  },[durableOwnerId,loadedDurableEntries,completionDrainActive,reconnecting,receiptInspecting,busy,fastChanges,orderChanges,failedChanges,recoveryPulse,hydrationFailure]);
+  const dismissRecovery=()=>{
+    if(recoveryDisplay.owner===ownerRef.current)recoveryPolicy.current.dismiss(recoveryDisplay.ids);
+    setRecoveryDisplay(previous=>({...previous,open:false}));
+  };
   useEffect(()=>{if(view&&workspace&&result?.kind==="success"&&!resumeAccessBlocked)finishPersonalEntry();},[view,workspace,result?.kind,resumeAccessBlocked]);
-  if(resumeAccessBlocked)return <section dir="rtl" className="np-page" data-testid="n7-access-blocked"><StatePage title="يلزم تسجيل الدخول" copy={resumeAccessBlocked}/>{failedChanges.length||directReceipt?<p role="alert">توجد تغييرات لم يتأكد حفظها. لن تُعاد تلقائيًا بعد تسجيل الدخول.</p>:null}<button type="button" className="np-cc-button" onClick={()=>{if((!failedChanges.length&&!directReceipt)||window.confirm("قد تفقد التغييرات غير المؤكدة. هل تريد المتابعة؟"))window.location.replace("/");}}>تسجيل الدخول</button></section>;
+  const pendingReceiptControls=durableOwnerId?durableEntries.flatMap(entry=>{
+    if(entry.queue?.state!=="possibly-dispatched")return [];
+    const candidate=persistedCompletionCandidate(entry,durableOwnerId);
+    if(!candidate)return [];
+    const outcome=localCompletionOutcomes.current.get(entry.entryId);
+    const label=outcome==="conflict"?"تعارض الحفظ":outcome==="rejected"?"رفض الخادم الحفظ":outcome==="acknowledged"?"تأكد الحفظ ويجري استرجاع العرض":"لم يتأكد الحفظ";
+    return [<div className="np-failed-save" role="status" key={entry.entryId}><span>{label}</span>
+      <button type="button" disabled={receiptInspecting!==null||completionDrainActive||syncing} onClick={()=>{
+        if(!ownerRef.current || ownerRef.current!==candidate.owner)return;
+        void verifyCompletionReceipt({command:candidate.command,executionId:candidate.command.executionId,
+          definitionId:"",title:"",atomicOwner:candidate.owner,atomicAttempt:{command:candidate.command,intent:candidate.intent}},true);
+      }}>تحقق من إيصال الحفظ</button>
+    </div>];
+  }):[];
+  const legacyReceiptAvailable=durableOwnerId&&durableEntries.some(entry=>!entry.queue&&persistedCompletionCandidate(entry,durableOwnerId));
+  const verifyLegacyReceipts=()=>{
+    if(resumeRefreshRef.current.pending)return;
+    receiptBatchRequested.current=true;
+    resumeKick.current(true);
+  };
+  if(resumeAccessBlocked)return <section dir="rtl" className="np-page" data-testid="n7-access-blocked">
+    <StatePage title="يلزم تسجيل الدخول" copy={resumeAccessBlocked.copy}/>
+    {resumeAccessBlocked.kind==="session-required"&&onInitialSessionExpired?<button type="button" className="np-cc-button" onClick={onInitialSessionExpired}>تسجيل الدخول</button>:null}
+  </section>;
   let content: ReactElement;
   if (!result) {
     content = <PersonalEntryLoading />;
@@ -5284,10 +5727,10 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
     const defaultStartDate = civilLocalDate(nowMs, view.timeZone);
     content = controlOpen
       ? <>{actionError ? <p className="np-action-error" role="alert">{actionError}</p> : null}<ControlCenter pendingDefinitionIds={fastChanges.filter(change=>change.definition).map(change=>change.definitionId)} key={controlNavRevision} onSectionChanged={(section)=>setNavSection(section==="settings"||section==="appearance"||section==="location"?"settings":section==="account"?"user":section==="reminders"?"bell":(controlCountdownCreate&&section==="Task")?"plus":"grid")} initialSection={controlInitialSection} initialCountdownCreate={controlCountdownCreate} orderingPending={orderChanges.length>0} appearance={appearance} onAppearance={chooseAppearance} timeZone={view.timeZone} timePreferences={timePreferences} onTimePreferences={chooseTimePreferences} onLocationCommit={commitAccountLocation} executions={[...view.tasks,...view.habits]} busy={busy} defaultStartDate={defaultStartDate} onLogout={()=>{void signOut();}} logoutPending={logoutPending} onReconnect={()=>{void reconnect();}} reconnecting={reconnecting} onCommand={controlCommand} workspace={workspace} /></>
-      : <Dashboard actionError={actionError} busy={busy&&!fastChanges.length&&!orderChanges.length} pendingIds={[...fastChanges.map(c=>c.executionId),...failedChanges.filter(c=>c.command.type==="set-execution-completed"&&(c.atomicAttempt||c.completionPredecessor?.atomicAttempt)).map(c=>c.executionId)]} lockedIds={fastChanges.filter(c=>c.command.type==="create-definition"||c.command.type==='record-activity'&&(c.command.amount>0||c.command.endReason!==null)||c.command.type==='record-historical-progress'&&c.command.amount>0).map(c=>c.executionId)} nowMs={nowMs} timePreferences={timePreferences} onTimePreferencesChange={chooseTimePreferences} onCommand={fastCommand} onHistoryCommand={fastCommand} onOpenControl={() => {setControlInitialSection("tools");setControlCountdownCreate(false);setControlOpen(true);}} onOpenAccount={()=>{setControlInitialSection("account");setControlCountdownCreate(false);setNavSection("user");setControlNavRevision(r=>r+1);setControlOpen(true);}} onOpenSettings={()=>navigateR324("settings")} onOpenReminders={()=>navigateR324("bell")} onOpenPrayerWeights={()=>{setControlInitialSection("weights");setControlCountdownCreate(false);setControlNavRevision(r=>r+1);setNavSection("grid");setControlOpen(true);}} onAddCountdown={() => {setControlCountdownCreate(true);setControlOpen(true);setControlNavRevision(n=>n+1);setNavSection("plus");}} onReconnect={()=>{void reconnect();}} reconnecting={reconnecting} connectionWarning={connectionWarning} view={view} workspace={workspace} />;
+      : <Dashboard actionError={actionError} busy={busy&&!fastChanges.length&&!orderChanges.length} pendingIds={[...optimisticChanges.map(c=>c.executionId),...failedChanges.filter(c=>isFastCompletion(c.command)&&(c.atomicAttempt||c.completionPredecessor?.atomicAttempt)).map(c=>c.executionId)]} lockedIds={fastChanges.filter(c=>c.command.type==="create-definition"||c.command.type==='record-activity'&&(c.command.amount>0||c.command.endReason!==null)||c.command.type==='record-historical-progress'&&c.command.amount>0).map(c=>c.executionId)} nowMs={nowMs} timePreferences={timePreferences} onTimePreferencesChange={chooseTimePreferences} onCommand={fastCommand} onHistoryCommand={fastCommand} onOpenControl={() => {setControlInitialSection("tools");setControlCountdownCreate(false);setControlOpen(true);}} onOpenAccount={()=>{setControlInitialSection("account");setControlCountdownCreate(false);setNavSection("user");setControlNavRevision(r=>r+1);setControlOpen(true);}} onOpenSettings={()=>navigateR324("settings")} onOpenReminders={()=>navigateR324("bell")} onOpenPrayerWeights={()=>{setControlInitialSection("weights");setControlCountdownCreate(false);setControlNavRevision(r=>r+1);setNavSection("grid");setControlOpen(true);}} onAddCountdown={() => {setControlCountdownCreate(true);setControlOpen(true);setControlNavRevision(n=>n+1);setNavSection("plus");}} onReconnect={()=>{void reconnect();}} reconnecting={reconnecting} connectionWarning={connectionWarning} view={view} workspace={workspace} />;
   }
 
-  return <><style>{PAGE_STYLES+TASK_SESSION_STYLES_R254+`.np-page .np-cc-inline-detail .nts-list-body{max-height:none;overflow-y:visible}
+  return <DefinitionDrafts.Provider value={durableOwnerId?definitionDrafts.current:null}><style>{PAGE_STYLES+TASK_SESSION_STYLES_R254+`.np-page .np-cc-inline-detail .nts-list-body{max-height:none;overflow-y:visible}
   .np-page .np-cc-header .np-cc-header-logo{box-sizing:border-box;width:60px;height:60px;flex:0 0 60px;display:grid;place-items:center;border-radius:50%;padding:3px;overflow:hidden;background:#fff;border:1px solid #dfceab;box-shadow:0 3px 12px rgba(37,60,70,.08)}
   .np-page .np-cc-header .np-cc-header-logo .np-platform-logo{display:block;width:100%;height:100%;object-fit:contain;object-position:center;border-radius:50%;margin:0}
   .np-page .np-cc-header-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-inline-start:auto}
@@ -5296,9 +5739,18 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace }:
   .np-page .np-topbar .np-refresh-icon-r296 svg{width:20px;height:20px}
   .np-page .np-refresh-spin-r296{animation:np-r296-spin 1.1s linear infinite}
   @keyframes np-r296-spin{to{transform:rotate(360deg)}}
+
+  .np-page .np-n2-save-recovery-dialog{box-sizing:border-box;position:fixed;inset:0;margin:auto;width:min(420px,calc(100% - 32px));max-height:calc(100dvh - 40px);overflow:auto;padding:28px 24px 22px;border:1px solid var(--border);border-radius:24px;background:var(--panel);color:var(--text);text-align:center;box-shadow:0 22px 80px #0004;z-index:10000}
+  .np-page .np-n2-save-recovery-dialog::backdrop{background:#102a4366;backdrop-filter:blur(3px)}
+  .np-page .np-n2-save-recovery-close{position:absolute;top:12px;inset-inline-end:12px;width:36px;height:36px;border:1px solid var(--border);border-radius:50%;background:transparent;color:var(--text);font-size:24px;line-height:1;cursor:pointer}
+  .np-page .np-n2-save-recovery-symbol{display:grid;place-items:center;margin:0 auto 12px;width:48px;height:48px;border-radius:50%;background:color-mix(in srgb,#b78a42 15%,var(--panel));color:var(--text);font-size:24px;font-weight:700}
+  .np-page .np-n2-save-recovery-dialog h2{font-size:19px;margin:8px 0 12px;line-height:1.5}
+  .np-page .np-n2-save-recovery-dialog p{font-size:14px;line-height:1.85;margin:0 0 12px}
+  .np-page .np-n2-save-recovery-dialog .np-btn{width:100%;margin-top:8px}
+  .np-page .np-n2-save-review-link{display:inline-flex;align-items:center;gap:6px;border:0;background:transparent;color:var(--text);text-decoration:underline;font-size:12px;padding:6px 8px;cursor:pointer}
   @media(prefers-reduced-motion:reduce){.np-page .np-refresh-spin-r296{animation:none}}
   @media(max-width:700px){.np-page .np-cc-header{flex-wrap:wrap}.np-page .np-cc-header .np-cc-header-logo{width:48px;height:48px;flex-basis:48px}.np-page .np-cc-header-actions{width:100%;justify-content:flex-start}.np-page .np-topbar .np-top-actions{gap:5px}.np-page .np-topbar .np-refresh-icon-r296{width:38px;height:38px}}
-  `}</style><section className={`np-page${!result ? " np-page-entry-loading" : result.kind === "success" ? " np-page-entry-ready" : ""}`} data-appearance={appearance} data-design-version="r62-visible-layout-fix" dir="rtl"><div className="np-wrap"><div className="np-save-notices" data-save-feedback="classic-achievement-r95" data-outbox-readiness={durableReady()?"ready":hydration.current?.phase}>{durableOwnerId&&supportsR386AtomicSave()&&hydrationFailure===receiptOwnerGeneration.current?<div className="np-failed-save" role="alert"><p>تعذر قراءة سجل الحفظ المحلي المشفر.</p><button type="button" data-testid="n2-retry-outbox-read" onClick={()=>hydrateDurableEntries(durableOwnerId)}>أعد قراءة سجل الحفظ المحلي</button></div>:null}{durableEntries.length>0?<div className="np-failed-save" role="alert" data-testid="r410-durable-recovery-review"><strong>توجد تغييرات محفوظة محليًا ولم يتأكد إقرار الخادم بها ({durableEntries.length}).</strong><p>لم تُعَد هذه التغييرات تلقائيًا. لا تكررها من الواجهة حتى تتأكد من حالتها؛ ستظل مشفرة على هذا الجهاز وتحت حسابها الأصلي.</p>{durableOwnerId&&supportsR386AtomicSave()&&hasPersistedReceipt(durableOwnerId)?<button type="button" data-testid="n2-verify-persisted-receipts" disabled={busy||reconnecting||receiptInspecting!==null||logoutPending} onClick={()=>{void reconnect();}}>تحقق من إيصالات الحفظ السابقة</button>:null}{durableEntries.map(entry=>{let type="طلب محفوظ";try{const body=JSON.parse(entry.body) as {type?:unknown};if(typeof body.type==="string")type=body.type;}catch{}return <p key={entry.entryId}><strong>{type}</strong> · {new Date(entry.createdAt).toLocaleString("ar-SA")}</p>;})}</div>:null}{directReceipt?<div className="np-failed-save" role="alert" data-testid="noor-direct-receipt"><span>لم يتأكد حفظ الطلب السابق. أعد المحاولة للتحقق من النتيجة دون تكرار العملية.</span><button type="button" disabled={directRetrying} onClick={()=>{void retryDirectSave();}}>إعادة محاولة الطلب</button><button type="button" disabled={directRetrying} onClick={()=>{if(!commandInFlight.current&&!durableWriteInFlight.current&&window.confirm("قد يكون الطلب قد حُفظ بالفعل. هل تريد تجاهل الطلب غير المؤكد؟"))rememberDirectReceipt(null);}}>تجاهل الطلب غير المؤكد</button></div>:null}{orderError?<p className="np-failed-save" role="alert">{orderError}</p>:null}{failedChanges.map((change,i)=><div className="np-failed-save" role="alert" key={fastFailureKey(change)}><span>{change.receiptPredecessorConfirmed?`تأكد الحفظ السابق: ${change.title}. آخر اختيار لم يُرسل بعد.`:(change.receiptRejected||change.completionPredecessor?.receiptRejected)?`رفض الخادم الحفظ: ${change.title}. لم يُرسل طلب جديد تلقائيًا.`:`لم يتأكد الحفظ: ${change.title}. تم إرجاع العرض لآخر بيانات مؤكدة.`}</span>{change.completionPredecessor&&change.command.type==="set-execution-completed"?<p data-testid="n3-latest-choice">آخر اختيار: {change.command.completed?"إتمام":"إلغاء الإتمام"}</p>:null}{change.command.type==='edit-activity-note'||change.command.type==='edit-task-general-note'||change.command.type==='edit-task-session-note'?<p>{change.command.note??'حذف الملاحظة'}</p>:null}{change.command.type==='record-activity'||change.command.type==='record-historical-progress'||change.command.type==='record-task-session-progress'||change.command.type==='recover-task-session-r331'?<p>{change.command.note}{change.command.amount>0?` · الكمية: ${change.command.amount}`:''}</p>:null}{change.command.type==="set-execution-completed"&&(change.completionPredecessor?.atomicAttempt??change.atomicAttempt)?<button type="button" disabled={receiptInspecting!==null||fastChanges.length>0} onClick={()=>{void verifyCompletionReceipt(change);}}>{receiptInspecting===change.executionId?"جارٍ التحقق…":"تحقق من إيصال الحفظ"}</button>:null}<button type="button" disabled={receiptInspecting===change.executionId||fastChanges.some(c=>fastFailureKey(c)===fastFailureKey(change))} onClick={()=>{if(receiptBatchTargets.current.has(change.executionId)||receiptInspectingRef.current===change.executionId)return;if(change.receiptPredecessorConfirmed&&change.completionOwner!==ownerRef.current){setActionError("تعذر التحقق من مالك الاختيار الأخير.");return;}if(change.completionPredecessor){retryFailedCompletion(change);return;}setFailedChanges(previous=>previous.filter((_,j)=>j!==i));void Promise.resolve(change.atomicAttempt||change.command.type==="adjust-beverage-serving"?queueChange(change):fastCommand(change.command,change.beforeSave)).then(ok=>{if(!ok)setFailedChanges(previous=>previous.some(item=>fastFailureKey(item)===fastFailureKey(change))?previous:[...previous,change]);});}}>إعادة المحاولة</button>{change.command.type==="set-execution-completed"&&(change.atomicAttempt||change.completionPredecessor?.atomicAttempt)?null:<button type="button" disabled={receiptInspecting===change.executionId} onClick={()=>setFailedChanges(previous=>previous.filter((_,j)=>j!==i))}>تجاهل التغيير غير المحفوظ</button>}</div>)}</div>{content}</div>{result?.kind==="success"&&view?<nav className="np-r323-bottom-nav np-r324-bottom-nav" data-testid="r324-persistent-navigation" aria-label="التنقل الرئيسي">{([["home","الرئيسية"],["habits","العادات"],["plus","إضافة سريعة"],["tasks","المهام"],["grid","الأدوات"]] as const).map(([target,label])=><button key={target} type="button" data-testid={`r324-nav-${target}`} aria-label={target==="grid"?"فتح مركز التحكم":undefined} aria-current={(quickAddOpen?"plus":controlOpen?(navSection):navSection==="habits"||navSection==="tasks"?navSection:"home")===target?"page":undefined} className={target==="plus"?"np-r323-nav-add":undefined} disabled={busy||logoutPending} onClick={()=>navigateR324(target)}><NoorR323Icon name={target==="habits"?"leaf":target==="tasks"?"check":target}/><span>{label}</span></button>)}</nav>:null}{quickAddOpen&&view?<QuickAddDialog busy={busy} appearance={appearance} categories={workspace?.categories??COMMON_CATEGORIES}
-  date={civilLocalDate(nowMs,view.timeZone)} onSave={fastCommand} onClose={()=>setQuickAddOpen(false)}/>:null}</section></>;
+  `}</style><section className={`np-page${!result ? " np-page-entry-loading" : result.kind === "success" ? " np-page-entry-ready" : ""}`} data-appearance={appearance} data-design-version="r62-visible-layout-fix" dir="rtl"><div className="np-wrap"><div className="np-save-notices" data-save-feedback="classic-achievement-r95" data-outbox-readiness={durableReady()?"ready":hydration.current?.phase}>{pendingReceiptControls}{legacyReceiptAvailable?<button type="button" data-testid="n2-verify-persisted-receipts" disabled={syncing||receiptInspecting!==null||completionDrainActive} onClick={verifyLegacyReceipts}>تحقق من إيصالات الحفظ السابقة</button>:null}{handoffReview?.owner===durableOwnerId?<div className="np-failed-save" role="status" data-testid="n2-session-handoff-review">{handoffReview?.draftCount? <p>نصوص المسودات متاحة عند إعادة فتح المحرر نفسه في هذه الجلسة.</p>:null}{handoffReview?.held.length?<p>تغييرات سابقة معلّقة للمراجعة ({handoffReview.held.length}). لم تُرسل تلقائيًا بعد الدخول.</p>:null}</div>:null}{durableOwnerId&&supportsR386AtomicSave()&&hydrationFailure===receiptOwnerGeneration.current?<div className="np-failed-save" role="alert"><p>تعذر قراءة سجل الحفظ المحلي المشفر.</p><button type="button" data-testid="n2-retry-outbox-read" onClick={()=>hydrateDurableEntries(durableOwnerId)}>أعد قراءة سجل الحفظ المحلي</button></div>:null}{durableOwnerId&&recoverySuspended.current?<button type="button" className="np-n2-save-review-link" data-testid="n2-retry-local-recovery" disabled={busy||reconnecting||completionDrainActive} onClick={()=>hydrateDurableEntries(durableOwnerId)}>إعادة قراءة سجل الحفظ المحلي</button>:null}{reviewEntries.length>0?<button type="button" className="np-n2-save-review-link" data-testid="r410-durable-recovery-review" onClick={()=>{recoveryPolicy.current.review();recoveryWake.current();}}>مراجعة الحفظ ({reviewEntries.length})</button>:null}{reviewEntries.length>0&&recoveryDisplay.open&&!completionDrainActive&&!reconnecting&&!busy&&!durableWriteInFlight.current&&navigator.onLine!==false&&document.visibilityState==="visible"?<NoorSaveRecoveryNotice count={reviewEntries.length} onDismiss={dismissRecovery}/>:null}{directReceipt&&directReceipt.owner===durableOwnerId?<div className="np-failed-save" role="alert" data-testid="noor-direct-receipt"><span>لم يتأكد حفظ الطلب السابق. أعد المحاولة للتحقق من النتيجة دون تكرار العملية.</span><button type="button" disabled={directRetrying} onClick={()=>{void retryDirectSave();}}>إعادة محاولة الطلب</button><button type="button" disabled={directRetrying} onClick={()=>{if(!commandInFlight.current&&!durableWriteInFlight.current&&window.confirm("قد يكون الطلب قد حُفظ بالفعل. هل تريد تجاهل الطلب غير المؤكد؟"))rememberDirectReceipt(null);}}>تجاهل الطلب غير المؤكد</button></div>:null}{orderError?<p className="np-failed-save" role="alert">{orderError}</p>:null}{failedChanges.map((change,i)=><div className="np-failed-save" role="alert" key={fastFailureKey(change)}><span>{change.receiptPredecessorConfirmed?`تأكد الحفظ السابق: ${change.title}. آخر اختيار لم يُرسل بعد.`:(change.receiptRejected||change.completionPredecessor?.receiptRejected)?`رفض الخادم الحفظ: ${change.title}. لم يُرسل طلب جديد تلقائيًا.`:`لم يتأكد الحفظ: ${change.title}. تم إرجاع العرض لآخر بيانات مؤكدة.`}</span>{change.completionPredecessor&&isFastCompletion(change.command)?<p data-testid="n3-latest-choice">آخر اختيار: {change.command.completed?"إتمام":"إلغاء الإتمام"}</p>:null}{change.command.type==='edit-activity-note'||change.command.type==='edit-task-general-note'||change.command.type==='edit-task-session-note'?<p>{change.command.note??'حذف الملاحظة'}</p>:null}{change.command.type==='record-activity'||change.command.type==='record-historical-progress'||change.command.type==='record-task-session-progress'||change.command.type==='recover-task-session-r331'?<p>{change.command.note}{change.command.amount>0?` · الكمية: ${change.command.amount}`:''}</p>:null}{isFastCompletion(change.command)&&(change.completionPredecessor?.atomicAttempt??change.atomicAttempt)?<button type="button" disabled={receiptInspecting!==null||fastChanges.length>0} onClick={()=>{void verifyCompletionReceipt(change);}}>{receiptInspecting===change.executionId?"جارٍ التحقق…":"تحقق من إيصال الحفظ"}</button>:null}<button type="button" disabled={receiptInspecting===change.executionId||fastChanges.some(c=>fastFailureKey(c)===fastFailureKey(change))} onClick={()=>{if(receiptBatchTargets.current.has(change.executionId)||receiptInspectingRef.current===change.executionId)return;if(change.receiptPredecessorConfirmed&&change.completionOwner!==ownerRef.current){setActionError("تعذر التحقق من مالك الاختيار الأخير.");return;}if(change.command.type==="correct-historical-execution"&&(change.completionPredecessor?.atomicAttempt??change.atomicAttempt)){void verifyCompletionReceipt(change);return;}if(change.completionPredecessor){retryFailedCompletion(change);return;}setFailedChanges(previous=>previous.filter((_,j)=>j!==i));void Promise.resolve(change.atomicAttempt||change.command.type==="adjust-beverage-serving"?queueChange(change):fastCommand(change.command,change.beforeSave)).then(ok=>{if(!ok)setFailedChanges(previous=>previous.some(item=>fastFailureKey(item)===fastFailureKey(change))?previous:[...previous,change]);});}}>إعادة المحاولة</button>{isFastCompletion(change.command)&&(change.atomicAttempt||change.completionPredecessor?.atomicAttempt)?null:<button type="button" disabled={receiptInspecting===change.executionId} onClick={()=>setFailedChanges(previous=>previous.filter((_,j)=>j!==i))}>تجاهل التغيير غير المحفوظ</button>}</div>)}</div>{content}</div>{result?.kind==="success"&&view?<nav className="np-r323-bottom-nav np-r324-bottom-nav" data-testid="r324-persistent-navigation" aria-label="التنقل الرئيسي">{([["home","الرئيسية"],["habits","العادات"],["plus","إضافة سريعة"],["tasks","المهام"],["grid","الأدوات"]] as const).map(([target,label])=><button key={target} type="button" data-testid={`r324-nav-${target}`} aria-label={target==="grid"?"فتح مركز التحكم":undefined} aria-current={(quickAddOpen?"plus":controlOpen?(navSection):navSection==="habits"||navSection==="tasks"?navSection:"home")===target?"page":undefined} className={target==="plus"?"np-r323-nav-add":undefined} disabled={busy||logoutPending} onClick={()=>navigateR324(target)}><NoorR323Icon name={target==="habits"?"leaf":target==="tasks"?"check":target}/><span>{label}</span></button>)}</nav>:null}{quickAddOpen&&view?<QuickAddDialog busy={busy} appearance={appearance} categories={workspace?.categories??COMMON_CATEGORIES}
+  date={civilLocalDate(nowMs,view.timeZone)} onSave={fastCommand} onClose={()=>setQuickAddOpen(false)}/>:null}</section></DefinitionDrafts.Provider>;
 }
 

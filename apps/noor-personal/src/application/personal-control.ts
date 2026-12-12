@@ -103,6 +103,9 @@ export type PersonalCommand =
         readonly type: "set-execution-completed";
         readonly executionId: string;
         readonly completed: boolean;
+        readonly expectedStatus?: ExecutionStatus;
+        readonly expectedVersion?: number;
+        readonly expectedPersonalDayId?: string;
     }>;
 
 export interface PersonalPeriodInsight {
@@ -729,6 +732,9 @@ export function parsePersonalCommand(
     }
 
     if (value.type === "set-execution-completed") {
+        // Keep legacy while requiring the entire guard for new commands.
+        const guarded = ["expectedStatus", "expectedVersion", "expectedPersonalDayId"]
+            .some(key => Object.hasOwn(value, key));
         if (
             !exactKeys(
                 value,
@@ -736,10 +742,18 @@ export function parsePersonalCommand(
                     "type",
                     "executionId",
                     "completed",
+                    ...(guarded ? ["expectedStatus", "expectedVersion", "expectedPersonalDayId"] : []),
                 ],
             )
             || !boundedIdentifier(value.executionId)
             || typeof value.completed !== "boolean"
+            || (guarded && (
+                !["Planned", "InProgress", "Pending", "Completed", "Deferred", "Cancelled", "Skipped", "Missed", "Suppressed"]
+                    .includes(String(value.expectedStatus))
+                || !Number.isSafeInteger(value.expectedVersion)
+                || (value.expectedVersion as number) < 0
+                || !boundedIdentifier(value.expectedPersonalDayId)
+            ))
         ) {
             return null;
         }
@@ -748,6 +762,11 @@ export function parsePersonalCommand(
             type: "set-execution-completed" as const,
             executionId: value.executionId,
             completed: value.completed,
+            ...(guarded ? {
+                expectedStatus: value.expectedStatus as ExecutionStatus,
+                expectedVersion: value.expectedVersion as number,
+                expectedPersonalDayId: value.expectedPersonalDayId as string,
+            } : {}),
         });
     }
 
@@ -1581,6 +1600,18 @@ export class PersonalCommandService {
                         "EXECUTION_NOT_CURRENT",
                     );
                 }
+
+                // The receipt writer resolves exact requestId replays before
+                // calling this evaluator. Fresh intents must match the atomic
+                // current status, revision and Personal Day before mutation.
+                const guarded = command.expectedStatus !== undefined
+                    || command.expectedVersion !== undefined
+                    || command.expectedPersonalDayId !== undefined;
+                if (guarded && (
+                    instance.status !== command.expectedStatus
+                    || instance.version !== command.expectedVersion
+                    || instance.personalDayId !== command.expectedPersonalDayId
+                )) throw new PersonalControlError("DEFINITION_STATE_CONFLICT");
 
                 if (instance.status === "Suppressed") {
                     throw new PersonalControlError(

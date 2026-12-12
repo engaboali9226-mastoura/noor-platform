@@ -15,7 +15,7 @@ export type ReactApplicationViewFactory =
 export type ApplicationViewRegistration<View> =
 Readonly<{
   appKey:
-    ApplicationKey;
+    string;
   factory:
     ApplicationViewFactory<View>;
 }>;

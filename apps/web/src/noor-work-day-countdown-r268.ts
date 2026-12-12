@@ -15,7 +15,7 @@ export type WorkdayCountdownR268=Readonly<{
 
 const seconds=(clock:string):number|null=>{
  if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(clock))return null;
- const [h,m]=clock.split(":").map(Number);
+ const h=Number(clock.slice(0,2)),m=Number(clock.slice(3));
  return h*3600+m*60;
 };
 const displaySeconds=(remaining:number)=>Math.max(0,Math.ceil(remaining));

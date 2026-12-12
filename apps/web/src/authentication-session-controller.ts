@@ -40,6 +40,9 @@ export interface AuthenticationSessionController {
   snapshot():
   AuthenticationSessionState;
 
+  // Presentation only: caller must independently confirm expiry.
+  invalidateConfirmedSession(): void;
+
   signIn(
     credentials:
       PublicAuthenticationCredentials,
@@ -101,7 +104,7 @@ export function createAuthenticationSessionController(
 
   return Object.freeze({
     subscribe(
-      listener,
+      listener: () => void,
     ) {
       listeners.add(
         listener,
@@ -118,8 +121,15 @@ export function createAuthenticationSessionController(
       return state;
     },
 
+    invalidateConfirmedSession() {
+      // Fence late authentication completions. Keep any active establishment
+      // promise tracked for the existing sign-in serialization; no network call.
+      generation += 1;
+      if (state.kind !== "idle") publish(Object.freeze({kind:"idle"}));
+    },
+
     async signIn(
-      credentials,
+      credentials: PublicAuthenticationCredentials,
     ) {
       generation +=
         1;
@@ -268,6 +278,7 @@ export function createAuthenticationSessionController(
       dependencies
         .onAuthenticated();
 
+      if (current !== generation) return;
       publish(
         Object.freeze({
           kind:

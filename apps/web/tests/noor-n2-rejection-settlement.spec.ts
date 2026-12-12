@@ -51,10 +51,10 @@ function installDom() {
   };
 }
 
-async function waitForCondition(predicate: () => boolean, label: string, timeoutMs = 3000) {
+async function waitForCondition(predicate: () => boolean | Promise<boolean>, label: string, timeoutMs = 3000) {
   const deadline = Date.now() + timeoutMs;
-  while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
-  assert.ok(predicate(), label);
+  while (!(await predicate()) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.ok(await predicate(), label);
 }
 
 const today = {
@@ -74,8 +74,8 @@ const today = {
       },
     },
     nextPrayer: { name: "Fajr", at: "2026-10-25T02:37:00.000Z", secondsRemaining: 3600 },
-    tasks: [{ id: "e1", definitionId: "d1", kind: "Task", title: "تمرين", status: "Planned" }],
-    habits: [{ id: "e2", definitionId: "d2", kind: "Habit", title: "المشي", status: "Pending" }],
+    tasks: [{ id: "e1", userId: "user", personalDayId: "day", version: 1, definitionId: "d1", kind: "Task", title: "تمرين", status: "Planned" }],
+    habits: [{ id: "e2", userId: "user", personalDayId: "day", version: 1, definitionId: "d2", kind: "Habit", title: "المشي", status: "Pending" }],
     automationPending: 0,
   },
 };
@@ -101,85 +101,96 @@ const workspace = {
 
 
 
-for(const status of [403,409])test(`N2 first definitive rejection ${status} removes only rejected receipt and allows explicit new intent`,{timeout:20000},async()=>{
- const t=installDom(),root=createRoot(t.container);const requests:{id:string;body:string;resolve:(r:Response)=>void}[]=[];
+for(const status of [403,409] as const)test(`N2 first ${status} preserves session and receipt semantics`,{timeout:12000},async()=>{
+ const t=installDom(),root=createRoot(t.container);
+ Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>"visible"});
  const w={...workspace,workspace:{...workspace.workspace,finance:{userId:"user",currency:"SAR",accounts:[],debts:[],entries:[],requests:[]}}};
  const headers={"content-type":"application/json","X-Noor-Atomic-Save":"r386"};
- const checkbox=()=>t.container.querySelector<HTMLInputElement>('[aria-label="إتمام عادة المشي اليوم"]')!;
- const button=(label:string)=>Array.from(t.container.querySelectorAll<HTMLButtonElement>("button")).find(b=>b.textContent===label);
+ const checkbox=()=>t.container.querySelector<HTMLInputElement>('[aria-label="إتمام عادة المشي اليوم"]');
  const entries=()=>listNoorDurableOutboxEntries("user",t.indexedDB);
- const reply=(completed:boolean)=>new Response(JSON.stringify({workspace:w.workspace,executions:[...today.today.tasks,...today.today.habits.map(e=>({...e,status:completed?"Completed":"Pending"}))],personalDayId:"day",materializationRequired:false}),{status:200,headers});
+ const writes:{id:string;body:string}[]=[];let completed=false;
+ const execution=()=>today.today.habits.map(h=>({...h,version:writes.length+1,status:completed?"Completed":"Pending"}));
  globalThis.fetch=async(url,init)=>{
-  if(String(url)==="/api/noor/personal/command")return new Promise<Response>(resolve=>requests.push({id:new Headers(init?.headers).get("X-Noor-Request-Id")!,body:String(init?.body),resolve}));
-  if(String(url)==="/api/noor/personal/today")return new Response(JSON.stringify({...today.today,workspace:w.workspace}),{status:200,headers});
-  return new Response('{}',{status:503});
+  const path=String(url);
+  if(path==="/api/noor/personal/command"){
+   writes.push({id:new Headers(init?.headers).get("X-Noor-Request-Id")!,body:String(init?.body)});
+   if(writes.length===1)return new Response(null,{status});
+   completed=true;
+   return new Response(JSON.stringify({workspace:w.workspace,executions:[...today.today.tasks,...execution()],personalDayId:"day",materializationRequired:false}),{status:200,headers});
+  }
+  if(path==="/api/noor/personal/today")return new Response(JSON.stringify({...today.today,habits:execution(),workspace:w.workspace}),{status:200,headers});
+  return new Response(null,{status:503});
  };
- const waitAsync=async(predicate:()=>Promise<boolean>,label:string)=>{const deadline=Date.now()+7000;while(Date.now()<deadline){if(await predicate())return;await new Promise(r=>setTimeout(r,10));}assert.fail(label);};
  try{
   await fetchNoorPersonalToday();await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:today,initialWorkspace:w})));
-  await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"outbox hydration before new saves");
-  await act(async()=>checkbox().click());await waitAsync(async()=>requests.length===1&&(await entries()).length===1,"initial durable command missing");
-  await act(async()=>requests[0]!.resolve(new Response(null,{status})));
-  await waitAsync(async()=>(await entries()).length===0&&!!button("إعادة المحاولة"),"definitive rejection must settle original outbox");
-  assert.equal(button("تحقق من إيصال الحفظ"),undefined);assert.equal(requests.length,1);assert.match(t.container.textContent??"",/رفض الخادم الحفظ/);
-  await act(async()=>button("إعادة المحاولة")!.click());await waitAsync(async()=>requests.length===2,"explicit retry missing");
-  assert.notEqual(requests[1]!.id,requests[0]!.id);assert.equal(requests[1]!.body,requests[0]!.body);
-  await act(async()=>requests[1]!.resolve(reply(true)));await waitAsync(async()=>(await entries()).length===0&&!button("إعادة المحاولة"),"confirmed replacement must settle");
+  await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"outbox hydration before save");
+  await act(async()=>checkbox()!.click());
+  if(status===403){
+   await waitForCondition(()=>!!t.container.querySelector('[data-testid="n7-access-blocked"]'),"403 must fence writes until sign-in");
+   assert.equal(checkbox(),null);
+   const [prior]=await entries();
+   assert.equal(prior?.requestId,writes[0]?.id);
+   assert.equal(prior?.body,writes[0]?.body);
+   assert.equal(writes.length,1);
+  }else{
+   await waitForCondition(()=>Boolean(t.container.textContent?.includes("رفض الخادم الحفظ بسبب تعارض")),"409 must show conflict");
+   assert.equal((await entries()).length,0);
+   assert.equal(writes.length,1);
+   await act(async()=>checkbox()!.click());
+   await waitForCondition(()=>writes.length===2&&checkbox()?.checked===true,"explicit replacement");
+   assert.notEqual(writes[0]!.id,writes[1]!.id);
+   assert.deepEqual(writes.map(wire=>JSON.parse(wire.body).expectedVersion),[1,2]);
+  }
  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
 });
-for(const status of [403,409])test(`N2 rejection ${status} after earlier ambiguity never discards original receipt`,{timeout:20000},async()=>{
- const t=installDom(),root=createRoot(t.container);const requests:{id:string;body:string;resolve:(r:Response)=>void}[]=[],checks:{id:string;body:string}[]=[];let committed=false;
+
+test("N2 lost ACK retains the original bytes and a rapid successor waits for receipt proof",{timeout:15000},async()=>{
+ const t=installDom(),root=createRoot(t.container);
+ Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>"visible"});
  const w={...workspace,workspace:{...workspace.workspace,finance:{userId:"user",currency:"SAR",accounts:[],debts:[],entries:[],requests:[]}}};
  const headers={"content-type":"application/json","X-Noor-Atomic-Save":"r386"};
  const checkbox=()=>t.container.querySelector<HTMLInputElement>('[aria-label="إتمام عادة المشي اليوم"]')!;
- const button=(label:string)=>Array.from(t.container.querySelectorAll<HTMLButtonElement>("button")).find(b=>b.textContent===label);
+ const verify=()=>Array.from(t.container.querySelectorAll<HTMLButtonElement>("button")).find(b=>b.textContent==="تحقق من إيصال الحفظ");
  const entries=()=>listNoorDurableOutboxEntries("user",t.indexedDB);
+ const writes:{id:string;body:string}[]=[],checks:typeof writes=[];
+ let completed=false,version=1,allowReceipt=false;
+ let release!:()=>void;
+ const pending=new Promise<void>(resolve=>{release=resolve;});
+ const execution=()=>today.today.habits.map(h=>({...h,version,status:completed?"Completed":"Pending"}));
  globalThis.fetch=async(url,init)=>{
-  const id=new Headers(init?.headers).get("X-Noor-Request-Id")!,body=String(init?.body);
-  if(String(url)==="/api/noor/personal/command")return new Promise<Response>(resolve=>requests.push({id,body,resolve}));
-  if(String(url)==="/api/noor/personal/command-receipt"){checks.push({id,body});return new Response(null,{status:204,headers:{"X-Noor-Receipt-Check":"r386"}});}
-  if(String(url)==="/api/noor/personal/today")return new Response(JSON.stringify({...today.today,habits:today.today.habits.map(h=>({...h,status:committed?"Completed":"Pending"})),workspace:w.workspace}),{status:200,headers});
-  return new Response('{}',{status:503});
+  const path=String(url);
+  const wire={id:new Headers(init?.headers).get("X-Noor-Request-Id")??"",body:String(init?.body)};
+  if(path==="/api/noor/personal/command"){
+   writes.push(wire);
+   completed=JSON.parse(wire.body).completed;version++;
+   if(writes.length===1){await pending;throw Error("lost ACK");}
+   return new Response(JSON.stringify({workspace:w.workspace,executions:[...today.today.tasks,...execution()],personalDayId:"day",materializationRequired:false}),{status:200,headers});
+  }
+  if(path==="/api/noor/personal/command-receipt"){
+   checks.push(wire);
+   return allowReceipt?new Response(null,{status:204,headers:{"X-Noor-Receipt-Check":"r386"}}):new Response(null,{status:503});
+  }
+  if(path==="/api/noor/personal/today")return new Response(JSON.stringify({...today.today,habits:execution(),workspace:w.workspace}),{status:200,headers});
+  return new Response(null,{status:503});
  };
- const waitAsync=async(predicate:()=>Promise<boolean>,label:string)=>{const deadline=Date.now()+7000;while(Date.now()<deadline){if(await predicate())return;await new Promise(r=>setTimeout(r,10));}assert.fail(label);};
  try{
   await fetchNoorPersonalToday();await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:today,initialWorkspace:w})));
-  await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"outbox hydration before new saves");
-  await act(async()=>checkbox().click());await waitAsync(async()=>requests.length===1,"initial command missing");committed=true;
-  await act(async()=>requests[0]!.resolve(new Response(null,{status:503})));await waitAsync(async()=>!!button("إعادة المحاولة")&&(await entries()).length===1,"ambiguous command missing");
-  await act(async()=>button("إعادة المحاولة")!.click());await waitAsync(async()=>requests.length===2,"explicit retry missing");
-  assert.equal(requests[0]!.id,requests[1]!.id);assert.equal(requests[0]!.body,requests[1]!.body);
-  await act(async()=>requests[1]!.resolve(new Response(null,{status})));
-  await waitAsync(async()=>!!button("تحقق من إيصال الحفظ")&&!button("تحقق من إيصال الحفظ")!.disabled&&(await entries()).length===1,"prior ambiguous receipt lost after rejection");
-  assert.equal((await entries())[0]!.requestId,requests[0]!.id);
-  await act(async()=>button("تحقق من إيصال الحفظ")!.click());await waitAsync(async()=>(await entries()).length===0&&!button("إعادة المحاولة"),"verified old receipt must settle");
-  assert.deepEqual(checks,[{id:requests[0]!.id,body:requests[0]!.body}]);assert.equal(requests.length,2);assert.equal(checkbox().checked,true);
- }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
-});
-test("N2 explicit verification settles predecessor without sending latest cancel",{timeout:20000},async()=>{
- const t=installDom(),root=createRoot(t.container);const requests:{id:string;body:string;resolve:(r:Response)=>void}[]=[],checks:{id:string;body:string}[]=[];let committed=false;
- const w={...workspace,workspace:{...workspace.workspace,finance:{userId:"user",currency:"SAR",accounts:[],debts:[],entries:[],requests:[]}}};
- const headers={"content-type":"application/json","X-Noor-Atomic-Save":"r386"};
- const checkbox=()=>t.container.querySelector<HTMLInputElement>('[aria-label="إتمام عادة المشي اليوم"]')!;
- const button=(label:string)=>Array.from(t.container.querySelectorAll<HTMLButtonElement>("button")).find(b=>b.textContent===label);
- const entries=()=>listNoorDurableOutboxEntries("user",t.indexedDB);
- globalThis.fetch=async(url,init)=>{
-  const id=new Headers(init?.headers).get("X-Noor-Request-Id")!,body=String(init?.body);
-  if(String(url)==="/api/noor/personal/command")return new Promise<Response>(resolve=>requests.push({id,body,resolve}));
-  if(String(url)==="/api/noor/personal/command-receipt"){checks.push({id,body});return new Response(null,{status:204,headers:{"X-Noor-Receipt-Check":"r386"}});}
-  if(String(url)==="/api/noor/personal/today")return new Response(JSON.stringify({...today.today,habits:today.today.habits.map(h=>({...h,status:committed?"Completed":"Pending"})),workspace:w.workspace}),{status:200,headers});
-  return new Response('{}',{status:503});
- };
- const waitAsync=async(predicate:()=>Promise<boolean>,label:string)=>{const deadline=Date.now()+7000;while(Date.now()<deadline){if(await predicate())return;await new Promise(r=>setTimeout(r,10));}assert.fail(label);};
- try{
-  await fetchNoorPersonalToday();await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:today,initialWorkspace:w})));
-  await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"outbox hydration before new saves");
-  await act(async()=>checkbox().click());await act(async()=>checkbox().click());await waitAsync(async()=>requests.length===1,"predecessor must dispatch alone");committed=true;
-  await act(async()=>requests[0]!.resolve(new Response(null,{status:503})));await waitAsync(async()=>!!button("تحقق من إيصال الحفظ")&&!button("تحقق من إيصال الحفظ")!.disabled&&(await entries()).length===1,"predecessor verification unavailable");
-  await act(async()=>button("تحقق من إيصال الحفظ")!.click());await waitAsync(async()=>(await entries()).length===0&&!!button("إعادة المحاولة")&&!button("تحقق من إيصال الحفظ"),"predecessor must settle and preserve latest choice");
-  assert.equal(requests.length,1);assert.deepEqual(checks,[{id:requests[0]!.id,body:requests[0]!.body}]);assert.match(t.container.textContent??"",/آخر اختيار لم يُرسل بعد/);
-  await act(async()=>button("إعادة المحاولة")!.click());await waitAsync(async()=>requests.length===2,"latest explicit choice missing");assert.notEqual(requests[1]!.id,requests[0]!.id);assert.equal(JSON.parse(requests[1]!.body).completed,false);
-  await act(async()=>requests[1]!.resolve(new Response(JSON.stringify({workspace:w.workspace,executions:[...today.today.tasks,...today.today.habits],personalDayId:"day",materializationRequired:false}),{status:200,headers})));
-  await waitAsync(async()=>(await entries()).length===0&&!button("إعادة المحاولة"),"latest choice must settle");assert.equal(checkbox().checked,false);
- }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
+  await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"outbox hydration before save");
+  await act(async()=>checkbox().click());
+  await waitForCondition(()=>writes.length===1&&checkbox().checked,"predecessor sent");
+  await act(async()=>checkbox().click());
+  await waitForCondition(async()=>(await entries()).length===2,"rapid successor persisted before predecessor was confirmed");
+  await act(async()=>release());
+  await waitForCondition(()=>checks.length>0&&!!verify()&&!verify()!.disabled,"unconfirmed receipt remains available");
+  assert.equal(writes.length,1);
+  const prior=(await entries()).find(e=>e.requestId===writes[0]!.id);
+  assert.equal(prior?.body,writes[0]!.body);
+  assert.ok(checks.every(check=>check.id===writes[0]!.id&&check.body===writes[0]!.body));
+  allowReceipt=true;
+  await act(async()=>verify()!.click());
+  await waitForCondition(()=>writes.length===2&&!checkbox().checked,"confirmed predecessor unblocks recorded successor");
+  assert.notEqual(writes[1]!.id,writes[0]!.id);
+  assert.equal(JSON.parse(writes[1]!.body).expectedVersion,2);
+  assert.equal(JSON.parse(writes[1]!.body).completed,false);
+ }finally{release();await act(async()=>root.unmount());t.restore();t.dom.window.close();}
 });

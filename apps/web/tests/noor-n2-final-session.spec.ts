@@ -74,8 +74,8 @@ const today = {
       },
     },
     nextPrayer: { name: "Fajr", at: "2026-10-25T02:37:00.000Z", secondsRemaining: 3600 },
-    tasks: [{ id: "e1", definitionId: "d1", kind: "Task", title: "تمرين", status: "Planned" }],
-    habits: [{ id: "e2", definitionId: "d2", kind: "Habit", title: "المشي", status: "Pending" }],
+    tasks: [{ id: "e1", userId: "user", personalDayId: "day", version: 1, definitionId: "d1", kind: "Task", title: "تمرين", status: "Planned" }],
+    habits: [{ id: "e2", userId: "user", personalDayId: "day", version: 1, definitionId: "d2", kind: "Habit", title: "المشي", status: "Pending" }],
     automationPending: 0,
   },
 };
@@ -110,7 +110,7 @@ for(const mode of ["dirty","receipt-401","receipt-403","projection-401","project
  const second={...today.today.habits[0]!,id:"e3",definitionId:"d3",title:"عادة مستقلة"};
  const data={...today,today:{...today.today,habits:[...today.today.habits,second]}};
  const w={...workspace,workspace:{...workspace.workspace,definitions:[...workspace.workspace.definitions,{...workspace.workspace.definitions[1]!,id:second.definitionId,title:second.title}],finance:{userId:"user",currency:"SAR",accounts:[],debts:[],entries:[],requests:[]}}};
- const writes:{id:string;body:string}[]=[],checks:{id:string;body:string}[]=[];let reads=0,lateResolve:((r:Response)=>void)|undefined;
+ const writes:{id:string;body:string}[]=[],checks:{id:string;body:string}[]=[];let reads=0,checkReady=false,lateResolve:((r:Response)=>void)|undefined;
  const completed=new Set<string>();const headers={"content-type":"application/json","X-Noor-Atomic-Save":"r386"};
  const execution=()=>data.today.habits.map(h=>({...h,status:completed.has(h.id)?"Completed":"Pending"}));
  const ack=()=>new Response(null,{status:204,headers:{"X-Noor-Receipt-Check":"r386"}});
@@ -123,6 +123,7 @@ for(const mode of ["dirty","receipt-401","receipt-403","projection-401","project
    return new Response(JSON.stringify({workspace:w.workspace,executions:[...data.today.tasks,...execution()],personalDayId:"day",materializationRequired:false}),{status:200,headers});
   }
   if(path==="/api/noor/personal/command-receipt"){
+   if(!checkReady)return new Response(null,{status:503});
    checks.push({id,body});
    if(mode==="receipt-401")return new Response(null,{status:401});
    if(mode==="receipt-403")return new Response(null,{status:403});
@@ -148,22 +149,24 @@ for(const mode of ["dirty","receipt-401","receipt-403","projection-401","project
   await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"outbox hydration before new saves");
   await act(async()=>checkbox("المشي").click());await waitAsync(async()=>writes.length===1&&(await entries()).length===1&&!!verify()&&!verify()!.disabled,"original ambiguous save missing");
   const before=reads;
+  checkReady=true;
   if(mode==="dirty"){
    await act(async()=>t.container.querySelector<HTMLButtonElement>('[data-testid="r324-nav-plus"]')!.click());
    await act(async()=>button("إضافة عادة")!.click());
    const input=document.querySelector<HTMLInputElement>('#definition-title')!;assert.ok(input);
    const draft="N2 unsent draft sentinel";
    await act(async()=>{input.value=draft;input.dispatchEvent(new window.Event("input",{bubbles:true}));});
-   await act(async()=>{window.dispatchEvent(new window.Event("online"));});
+   await act(async()=>{verify()!.click();});
    await waitAsync(async()=>checks.length===1&&(await entries()).length===0&&!verify(),"receipt did not settle while editor was open");
    assert.equal(document.querySelector('#definition-title'),input,"editor was remounted");assert.equal(input.value,draft,"unsent title was lost");
    assert.ok(document.querySelector('[role="dialog"][aria-label="إضافة عادة"]'));assert.equal(reads-before,1);assert.equal(writes.length,1);
   }else if(mode==="late-receipt"){
    await act(async()=>verify()!.click());await waitAsync(async()=>checks.length===1&&!!lateResolve,"held receipt missing");
-   await act(async()=>checkbox("عادة مستقلة").click());await waitAsync(async()=>writes.length===2&&(await entries()).length===1&&checkbox("عادة مستقلة").checked,"independent newer write did not complete");
+   await act(async()=>checkbox("عادة مستقلة").click());
+   assert.equal(writes.length,1,"new writes wait while receipt verification owns the read lane");
    await act(async()=>{lateResolve!(ack());});
-   await waitAsync(async()=>!!verify()&&!verify()!.disabled,"receipt operation did not release");
-   assert.equal((await entries())[0]!.requestId,writes[0]!.id);assert.equal(reads,before);assert.equal(writes.length,2);assert.ok(checkbox("عادة مستقلة").checked);
+   await waitAsync(async()=>writes.length===2&&(await entries()).length===0&&checkbox("عادة مستقلة").checked,"independent write did not finish after receipt verification");
+   assert.equal(reads-before,2,"receipt confirmation and the next dispatch each preflight once");
   }else{
    await act(async()=>verify()!.click());
    await waitAsync(async()=>!!t.container.querySelector('[data-testid="n7-access-blocked"]'),"explicit terminal access did not fence mounted view");
