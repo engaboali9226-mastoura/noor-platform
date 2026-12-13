@@ -9,6 +9,7 @@ import {readFileSync} from "node:fs";
 import {NoorBeverageTrackerR294} from "../src/noor-beverage-tracker-r294.js";
 
 const src=readFileSync(new URL("../src/noor-personal-application-view.tsx",import.meta.url),"utf8");
+const entry=readFileSync(new URL("../src/main.tsx",import.meta.url),"utf8");
 const account=readFileSync(new URL("../src/noor-account-settings-r312.tsx",import.meta.url),"utf8");
 const drinks=readFileSync(new URL("../src/noor-beverage-tracker-r294.tsx",import.meta.url),"utf8");
 const row={id:"coffee",executionId:"coffee-day",title:"قهوة",category:"الصحة والرياضة",
@@ -72,17 +73,23 @@ test("R296: recover an asleep server from the current page without navigation or
  const logout=src.slice(logoutStart,logoutEnd);
  assert.match(logout,/await revokeNoorBrowserSessionR269\(\)/);
  assert.equal((logout.match(/window\.location\.replace\("\/"\)/g)??[]).length,1);
- const blocked=src.split("\n").find(line=>line.includes('if(resumeAccessBlocked)return'));
- assert.ok(blocked);
+ const blockedStart=src.indexOf('if(resumeAccessBlocked)return');
+ const blockedEnd=src.indexOf('let content:',blockedStart);
+ assert.ok(blockedStart>=0&&blockedEnd>blockedStart);
+ const blocked=src.slice(blockedStart,blockedEnd);
  assert.match(blocked,/data-testid="n7-access-blocked"/);
- assert.match(blocked,/window\.confirm\(/);
- assert.match(blocked,/window\.location\.replace\("\/"\)/);
+ assert.match(blocked,/onInitialSessionExpired/);
+ assert.doesNotMatch(blocked,/window\.location\./);
  assert.match(blocked,/تسجيل الدخول/);
+ assert.match(src,/personalHandoff\.hold\(owner,/);
+ assert.match(src,/const safeInitial=/);
+ assert.match(src,/if\(safeInitial\)onInitialSessionExpired\?\.\(\)/);
+ assert.match(entry,/function openLoginAfterInitialExpiry\(\)/);
+ assert.match(entry,/history\.replace\("\/"\)/);
  const reconnectStart=src.indexOf("const reconnect=async()=>{");
  const reconnectEnd=src.indexOf("const refreshInBackground=",reconnectStart);
  assert.ok(reconnectStart>=0&&reconnectEnd>reconnectStart);
  assert.doesNotMatch(src.slice(reconnectStart,reconnectEnd),/window\.location\./);
- assert.equal((src.match(/window\.location\.replace\("\/"\)/g)??[]).length,2); // only confirmed logout and explicit blocked-session re-login
 });
 
 test("R296: clicking recovery after a sleeping service retries live reads without navigating or losing the mounted app",async()=>{
