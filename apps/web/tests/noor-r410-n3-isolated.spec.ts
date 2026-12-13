@@ -102,6 +102,7 @@ const workspace = {
 
 test("R410 keeps an uncertain atomic completion encrypted locally and never auto-replays it", { timeout: 15000 }, async () => {
   const t = installDom();
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
   const root = createRoot(t.container);
   const requests: { command: unknown; id: string | null; resolve: (response: Response) => void }[] = [];
   const headers = { "content-type": "application/json", "X-Noor-Atomic-Save": "r386" };
