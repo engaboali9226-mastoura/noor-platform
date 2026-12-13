@@ -17,6 +17,7 @@ export type NoorPersonalTodayResult =
     }
   | {
       readonly kind: "unavailable";
+      readonly rejectionStatus?:401|403;
     };
 
 export type NoorPersonalWorkspaceResult =
@@ -26,6 +27,7 @@ export type NoorPersonalWorkspaceResult =
     }
   | {
       readonly kind: "unavailable";
+      readonly rejectionStatus?:401|403;
     };
 
 export type NoorPersonalCommandInput =
@@ -95,6 +97,9 @@ export type NoorPersonalCommandInput =
       type: "set-execution-completed";
       executionId: string;
       completed: boolean;
+      expectedStatus?: import("../../noor-personal/src/domain/model.js").ExecutionStatus;
+      expectedVersion?: number;
+      expectedPersonalDayId?: string;
     }>;
 
 export type NoorPersonalCommandResult =
@@ -191,6 +196,7 @@ async function fetchNoorPersonalTodayOnce(
     );
 
     if(signal.aborted)return {kind:"unavailable"};
+    if(response.status===401||response.status===403)return {kind:"unavailable",rejectionStatus:response.status};
     if(response.status===200||response.status===409)observeR386Capability(response,fetcher);
     if (response.status === 409) {
       return {
@@ -265,6 +271,7 @@ async function fetchNoorPersonalWorkspaceOnce(
     );
 
     if(signal.aborted)return {kind:"unavailable"};
+    if(response.status===401||response.status===403)return {kind:"unavailable",rejectionStatus:response.status};
     if(response.status===200)observeR386Capability(response,fetcher);
     if (!response.ok || !isJsonResponse(response)) {
       return {

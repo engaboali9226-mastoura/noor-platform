@@ -99,7 +99,8 @@ export interface R386AtomicSaveCandidate {
     command: unknown;
     evaluate(scope: PersonalFoundationOperation): Promise<void>;
     deletedDefinitionId?: string;
-  }>): Promise<Readonly<{status:204|409|503}>>;
+    projectCommitted?(scope: PersonalFoundationOperation): unknown;
+  }>): Promise<Readonly<{status:200;body:unknown}|{status:204|409|503}>>;
   reconcile<T>(input: Readonly<{
     ownerId:string; instant:string; trustedNoorSessionId?:string;
     evaluate(scope:PersonalFoundationOperation):Promise<T>;
@@ -461,7 +462,7 @@ implements PersonalControlExecutor {
 
   public async inspectCommandReceipt(input:Readonly<{sessionId:string|null;command:unknown;requestId?:string}>):Promise<Readonly<{status:204|400|401|403|503}>>{
     const command=parsePersonalCommand(input.command);
-    if(!command||command.type!=="set-execution-completed"||!validCandidateClientRequestId(input.requestId))return empty(400);
+    if(!command||(command.type!=="set-execution-completed"&&command.type!=="correct-historical-execution")||!validCandidateClientRequestId(input.requestId))return empty(400);
     const resolved=await this.resolveUser(input.sessionId);
     if(resolved.kind==="error")return empty(resolved.status);
     if(!input.sessionId)return empty(401);
@@ -550,8 +551,23 @@ implements PersonalControlExecutor {
       if(!validCandidateClientRequestId(input.requestId))return empty(400);
       if(!input.sessionId)return empty(401);
       try{
-        return empty((await candidate.run({
+        const projectCommitted=command.type==="set-execution-completed" && command.expectedPersonalDayId!==undefined
+          ? (scope:PersonalFoundationOperation)=>{
+            const now=this.dependencies.clock.now();
+            const day=scope.snapshot.listPersonalDays(resolved.userId).find(item=>
+              item.id===command.expectedPersonalDayId && item.userId===resolved.userId &&
+              item.state==="Open" && item.boundary.startAt<=now && now<item.boundary.endAt);
+            if(!day)return undefined;
+            const executions=scope.snapshot.listDailyExecutionForUser(resolved.userId)
+              .filter(item=>item.userId===resolved.userId && item.personalDayId===day.id);
+            if(!executions.some(item=>item.id===command.executionId))return undefined;
+            return {workspace:buildPersonalWorkspace(resolved.userId,scope.snapshot,now),
+              executions,personalDayId:day.id,materializationRequired:false};
+          }
+          : undefined;
+        return await candidate.run({
           trustedNoorSessionId:input.sessionId,ownerId:resolved.userId,requestId:input.requestId,command,
+          ...(projectCommitted?{projectCommitted}:{}),
           ...(command.type==="delete-definition"?{deletedDefinitionId:command.definitionId}:{}),
           evaluate:async scope=>{
             if(command.type==="set-account-location"){
@@ -562,7 +578,7 @@ implements PersonalControlExecutor {
               await service.execute(resolved.userId,command);
             }
           },
-        })).status);
+        });
       }catch(error){return this.candidateFailure(error);}
       finally{this.dependencies.foundation.forgetCommandCache?.(resolved.userId);}
     }

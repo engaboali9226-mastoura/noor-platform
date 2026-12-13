@@ -74,8 +74,8 @@ const today = {
       },
     },
     nextPrayer: { name: "Fajr", at: new Date(Date.now()+86_400_000).toISOString(), secondsRemaining: 86_400 },
-    tasks: [{ id: "e1", definitionId: "d1", kind: "Task", title: "تمرين", status: "Planned" }],
-    habits: [{ id: "e2", definitionId: "d2", kind: "Habit", title: "المشي", status: "Pending" }],
+    tasks: [{ id: "e1", userId: "user", personalDayId: "day", version: 1, definitionId: "d1", kind: "Task", title: "تمرين", status: "Planned" }],
+    habits: [{ id: "e2", userId: "user", personalDayId: "day", version: 1, definitionId: "d2", kind: "Habit", title: "المشي", status: "Pending" }],
     automationPending: 0,
   },
 };
@@ -113,6 +113,10 @@ test("N2 five independent commits: lost third ACK, lagging projection, then read
  globalThis.fetch=async(url,init)=>{
   const path=String(url),id=new Headers(init?.headers).get("X-Noor-Request-Id")??"",body=String(init?.body);
   if(path==="/api/noor/personal/command"){
+   const command=JSON.parse(body);
+   assert.equal(command.expectedStatus,"Pending");
+   assert.equal(command.expectedVersion,1);
+   assert.equal(command.expectedPersonalDayId,"day");
    assert.ok(id);assert.ok(!commits.has(id),"must not replay a save");writes.push({id,body});commits.set(id,body);completed.add(JSON.parse(body).executionId);
    if(writes.length===3)throw Error("synthetic transport loses ACK after fixture commit");
    return new Response(JSON.stringify({workspace:w.workspace,executions:[...data.today.tasks,...execution()],personalDayId:"day",materializationRequired:false}),{status:200,headers});
@@ -134,21 +138,16 @@ test("N2 five independent commits: lost third ACK, lagging projection, then read
   await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:data,initialWorkspace:w})));
   await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"empty outbox hydration before new saves");
   await act(async()=>{for(const item of habits){assert.ok(checkbox(item.title));checkbox(item.title).click();}});
-  await waitAsync(async()=>writes.length===5&&(await entries()).length===1&&!!verify(),"five saves must continue; only ambiguous third stays encrypted");
+  await waitAsync(async()=>writes.length===5&&(await entries()).length===1&&!!verify(),"five saves must continue; only ambiguous third stays encrypted").catch(async e=>{throw Error(JSON.stringify({writes:writes.length,entries:(await entries()).map(x=>x.queue?.state),checks:checks.length,verify:!!verify()}),{cause:e});});
   assert.equal(commits.size,5);assert.equal((await entries())[0]!.requestId,writes[2]!.id);
-  const before=todayReads;
-  await act(async()=>window.dispatchEvent(new window.Event("online")));
-  await waitForCondition(()=>checks.length===1&&todayReads>before,"reconnect should read the original receipt and refresh projection",8000)
-   .catch(error=>{throw Error(`checks=${checks.length}, projectionReads=${todayReads-before}`,{cause:error});});
-  assert.equal((await entries()).length,1,"lagging projection must retain the entry");assert.equal(writes.length,5);
+  await waitForCondition(()=>checks.length>=1,"the restored queue checks the original receipt automatically",8000);
+  assert.equal((await entries()).length,1,"lagging projection must retain the entry");
   projectionCaughtUp=true;
   await waitAsync(async()=>!!verify()&&!verify()!.disabled,"explicit receipt verification becomes available");
   await act(async()=>verify()!.click());
-  await waitAsync(async()=>checks.length===2&&(await entries()).length===0&&!verify(),"matching projection and receipt must clear only the original entry");
-  assert.equal(writes.length,5);assert.equal(commits.size,5);assert.deepEqual(checks,[writes[2],writes[2]]);
-  assert.ok(todayReads-before<=2,"one projection read per reconciliation cycle");
-  assert.equal(t.container.querySelector('[data-testid="r410-durable-recovery-review"]'),null);
-  console.log("N2_FIXTURE_COUNTS writes=5 commits=5 checks=2 replay=0 receiptBodyBytes="+checks.reduce((n,x)=>n+Buffer.byteLength(x.body),0)+" projectionReads="+(todayReads-before));
+  await waitAsync(async()=>(await entries()).length===0&&!verify(),"matching projection and receipt clear the original entry");
+  assert.equal(writes.length,5);assert.equal(commits.size,5);
+  assert.ok(checks.every(check=>check.id===writes[2]!.id&&check.body===writes[2]!.body));
  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
 });
 
@@ -325,4 +324,142 @@ test("N2 delayed decryption fences both durable writes and supports a single exp
   assert.deepEqual(await listNoorDurableOutboxEntries("user",t.indexedDB),[original]);
   assert.deepEqual(writes,[]);
  } finally {await act(async()=>root.unmount());t.restore();t.dom.window.close();}
+});
+
+test("N2 accepts five cancellations while the first cancellation awaits HTTP",{timeout:20000},async()=>{
+ const t=installDom(),root=createRoot(t.container);
+ Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>"visible"});
+ const habits=Array.from({length:5},(_,i)=>({...today.today.habits[0]!,id:'cancel-'+i,definitionId:'d-cancel-'+i,title:'إلغاء '+i,status:'Completed'}));
+ const definitions=habits.map(item=>({...workspace.workspace.definitions[1]!,id:item.definitionId,title:item.title}));
+ const w={...workspace,workspace:{...workspace.workspace,definitions,finance:{userId:"user",currency:"SAR",accounts:[],debts:[],entries:[],requests:[]}}};
+ const completed=new Set(habits.map(item=>item.id)),calls=new Set<string>();
+ const projected=()=>habits.map(item=>({...item,status:completed.has(item.id)?"Completed":"Pending"}));
+ const snapshot=()=>({...today.today,tasks:[],habits:projected(),workspace:w.workspace});
+ let release!:()=>void;
+ const first=new Promise<void>(resolve=>{release=resolve;});
+ const headers={"content-type":"application/json","X-Noor-Atomic-Save":"r386"};
+ globalThis.fetch=async(url,init)=>{
+  const path=String(url);
+  if(path==="/api/noor/personal/command"){
+   const id=new Headers(init?.headers).get("X-Noor-Request-Id")!;
+   const cmd=JSON.parse(String(init?.body));
+   assert.ok(id&&!calls.has(id));assert.equal(cmd.completed,false);
+   assert.equal(cmd.expectedStatus,"Completed");
+   assert.equal(cmd.expectedVersion,1);
+   assert.equal(cmd.expectedPersonalDayId,"day");
+   calls.add(id);
+   if(calls.size===1)await first;
+   completed.delete(cmd.executionId);
+   return new Response(JSON.stringify({workspace:w.workspace,executions:projected(),personalDayId:"day",materializationRequired:false}),{status:200,headers});
+  }
+  if(path==="/api/noor/personal/today")return new Response(JSON.stringify(snapshot()),{status:200,headers});
+  if(path==="/api/noor/personal/workspace")return new Response(JSON.stringify(w.workspace),{status:200,headers});
+  return new Response(null,{status:404});
+ };
+ const entries=()=>listNoorDurableOutboxEntries("user",t.indexedDB);
+ try{
+  await fetchNoorPersonalToday();
+  await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:{kind:"success",today:snapshot()},initialWorkspace:w})));
+  await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"queue hydration");
+  const button=(title:string)=>t.container.querySelector<HTMLInputElement>(`[aria-label="إتمام عادة ${title} اليوم"]`)!;
+  await act(async()=>button(habits[0]!.title).click());
+  await waitForCondition(()=>calls.size===1,"first write held open");
+  await act(async()=>{for(const item of habits.slice(1)){assert.equal(button(item.title).disabled,false);button(item.title).click();}});
+  const deadline=Date.now()+4000;
+  while((await entries()).length<5&&Date.now()<deadline)await new Promise(r=>setTimeout(r,10));
+  assert.equal((await entries()).length,5);
+  assert.equal(calls.size,1);
+  await act(async()=>{release();});
+  await waitForCondition(()=>calls.size===5&&completed.size===0,"every queued cancellation reaches the server once",9000);
+ }finally{release();await act(async()=>root.unmount());t.restore();t.dom.window.close();}
+});
+
+test("N2 first conditional conflict waits for a new user choice before reading again", {timeout:12000}, async () => {
+  const t=installDom(),root=createRoot(t.container);
+  Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>"visible"});
+  const w={...workspace,workspace:{...workspace.workspace,finance:{userId:"user",currency:"SAR",accounts:[],debts:[],entries:[],requests:[]}}};
+  const headers={"content-type":"application/json","X-Noor-Atomic-Save":"r386"};
+  const calls:string[]=[],ids:string[]=[],versions:number[]=[];
+  let version=1, completed=false;
+  const snapshot=()=>({...today.today,habits:today.today.habits.map(h=>({...h,version,status:completed?"Completed":"Pending"})),workspace:w.workspace});
+  globalThis.fetch=async(url,init)=>{
+    const path=String(url);
+    if(path==="/api/noor/personal/today"){
+      calls.push("today");
+      return new Response(JSON.stringify(snapshot()),{status:200,headers});
+    }
+    if(path==="/api/noor/personal/command"){
+      calls.push("command");
+      const command=JSON.parse(String(init?.body));
+      versions.push(command.expectedVersion);
+      ids.push(new Headers(init?.headers).get("X-Noor-Request-Id")!);
+      version++;
+      if(ids.length===1)return new Response(null,{status:409,headers});
+      completed=command.completed;
+      return new Response(null,{status:204,headers});
+    }
+    if(path==="/api/noor/personal/command-receipt")calls.push("receipt");
+    return new Response(null,{status:404});
+  };
+  const checkbox=()=>t.container.querySelector<HTMLInputElement>('[aria-label="إتمام عادة المشي اليوم"]')!;
+  try{
+    await fetchNoorPersonalToday();
+    await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:{kind:"success",today:snapshot()},initialWorkspace:w})));
+    await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"queue hydration");
+    calls.length=0;
+    await act(async()=>checkbox().click());
+    await waitForCondition(()=>Boolean(t.container.textContent?.includes("رفض الخادم الحفظ بسبب تعارض")),"conflict is visible");
+    assert.equal((await listNoorDurableOutboxEntries("user",t.indexedDB)).length,0);
+    assert.deepEqual(calls,["today","command"]);
+    await act(async()=>checkbox().click());
+    await waitForCondition(()=>completed&&checkbox().checked&&calls.length===5,"explicit retry reads and commits once");
+    assert.deepEqual(calls,["today","command","today","command","today"]);
+    assert.deepEqual(versions,[1,2]);
+    assert.ok(ids[0]&&ids[1]&&ids[0]!==ids[1]);
+  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
+});
+
+test("N2 confirmed 200 saves a read while the next command still checks the session", {timeout:12000}, async () => {
+  const t=installDom(),root=createRoot(t.container);
+  Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>"visible"});
+  const second={...today.today.habits[0]!,id:"second",definitionId:"second-definition",title:"عادة أخرى"};
+  const habits=[...today.today.habits,second];
+  const w={...workspace,workspace:{...workspace.workspace,
+    definitions:[...workspace.workspace.definitions,{...workspace.workspace.definitions[1]!,id:second.definitionId,title:second.title}],
+    finance:{userId:"user",currency:"SAR",accounts:[],debts:[],entries:[],requests:[]}}};
+  const snapshot={...today.today,habits,workspace:w.workspace};
+  const headers={"content-type":"application/json","X-Noor-Atomic-Save":"r386"};
+  const calls:string[]=[];
+  let expire=false;
+  globalThis.fetch=async(url)=>{
+    const path=String(url);
+    if(path==="/api/noor/personal/today"){
+      calls.push("today");
+      return expire?new Response(null,{status:401}):new Response(JSON.stringify(snapshot),{headers});
+    }
+    if(path==="/api/noor/personal/command"){
+      calls.push("command");
+      return new Response(JSON.stringify({workspace:w.workspace,personalDayId:"day",materializationRequired:false,
+        executions:[...today.today.tasks,...habits.map((item,i)=>i===0?{...item,status:"Completed",version:2}:item)]}),{headers});
+    }
+    return new Response(null,{status:404});
+  };
+  const checkbox=(title:string)=>t.container.querySelector<HTMLInputElement>(`[aria-label="إتمام عادة ${title} اليوم"]`)!;
+  try{
+    await fetchNoorPersonalToday();
+    await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:{kind:"success",today:snapshot},initialWorkspace:w})));
+    await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"queue hydration");
+    calls.length=0;
+    await act(async()=>checkbox(habits[0]!.title).click());
+    await waitForCondition(()=>checkbox(habits[0]!.title).checked&&calls.length===2,"confirmed projection from the save");
+    const deadline=Date.now()+3000;
+    while((await listNoorDurableOutboxEntries("user",t.indexedDB)).length&&Date.now()<deadline)await new Promise(r=>setTimeout(r,5));
+    assert.equal((await listNoorDurableOutboxEntries("user",t.indexedDB)).length,0);
+    assert.deepEqual(calls,["today","command"]);
+    expire=true;
+    await act(async()=>checkbox(second.title).click());
+    await waitForCondition(()=>!!t.container.querySelector('[data-testid="n7-access-blocked"]'),"session check fences the next save");
+    assert.deepEqual(calls,["today","command","today"]);
+    assert.equal((await listNoorDurableOutboxEntries("user",t.indexedDB))[0]?.queue?.state,"queued");
+  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
 });

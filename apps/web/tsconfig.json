@@ -7,7 +7,9 @@
       "DOM",
       "DOM.Iterable"
     ],
-    "rootDir":"src",
+    "rootDir":"../..",
+    "types":["node","vite/client"],
+    "noEmit":true,
     "outDir":"dist"
   },
   "include":[

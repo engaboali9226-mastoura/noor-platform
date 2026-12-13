@@ -96,3 +96,27 @@ test("a genuine failed precondition without a durable receipt stays failed",asyn
  assert.equal(f.receipts.size,0);
  assert.equal(f.states.size,0);
 });
+
+test("only the checked fresh commit projects the result, including after a CAS retry", async()=>{
+ const f=fixture(), commit=f.adapter.commitAtomic;
+ let projected=0,first=true;
+ f.adapter.commitAtomic=async x=>{
+  if(first){first=false;await commit({...x,requestId:"competing",candidate:{counter:7}});return {kind:"conflict"};}
+  return commit(x);
+ };
+ const projectCommitted=()=>{projected++;return f.states.get("synthetic-a").state.counter;};
+ assert.deepEqual(await f.execute({projectCommitted}),{kind:"acknowledged",status:204,revision:2,projection:8});
+ assert.deepEqual(await f.execute({projectCommitted}),{kind:"acknowledged",status:204,revision:2});
+ assert.equal(projected,1);
+});
+
+test("post-commit projection failure and recovered receipt preserve the empty acknowledgment",async()=>{
+ const f=fixture(),commit=f.adapter.commitAtomic;
+ assert.deepEqual(await f.execute({projectCommitted:()=>{throw Error("projection failed");}}),
+  {kind:"acknowledged",status:204,revision:1});
+ f.adapter.commitAtomic=async x=>{await commit(x);throw Error("lost adapter acknowledgment");};
+ let attempted=false;
+ assert.deepEqual(await f.execute({requestId:"lost",projectCommitted:()=>{attempted=true;}}),
+  {kind:"acknowledged",status:204,revision:2});
+ assert.equal(attempted,false);
+});

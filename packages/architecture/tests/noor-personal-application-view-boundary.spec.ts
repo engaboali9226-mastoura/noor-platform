@@ -126,7 +126,7 @@ test(
 
     assert.match(
       main,
-      /factory:\s*\(\)\s*=>\s*\(\s*<NoorPersonalApplicationView\s*\/>\s*\)/u,
+      /factory:\s*\(\)\s*=>\s*\(\s*<NoorPersonalApplicationView\s+onInitialSessionExpired=\{openLoginAfterInitialExpiry\}\s*\/>\s*\)/u,
     );
 
     assert.match(

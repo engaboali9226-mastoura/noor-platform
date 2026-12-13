@@ -87,7 +87,7 @@ const applicationViews =
           "noor-personal",
         factory:
           () => (
-            <NoorPersonalApplicationView />
+            <NoorPersonalApplicationView onInitialSessionExpired={openLoginAfterInitialExpiry} />
           ),
       },
       {appKey:"noor-work",factory:()=> <NoorWorkTeacherViewR264 />},
@@ -155,6 +155,14 @@ applyDocumentLocalization(
 
 // Start access evidence in the navigation turn, not after a second React effect.
 // The controller still gates the application on fresh positive authorization.
+// Called only when the personal view proves no protected editor was mounted.
+function openLoginAfterInitialExpiry():void {
+ if(history.pathname()!=="/personal")return;
+ authenticationController.invalidateConfirmedSession();
+ cancelPersonalEntry();
+ history.replace("/");
+ routeAccessController.selectPathname(history.pathname());
+}
 function navigateNoor(pathname:string):void {
  if(history.pathname()==="/"&&pathname==="/personal")startPersonalEntry();
  else if(pathname!=="/personal")cancelPersonalEntry();

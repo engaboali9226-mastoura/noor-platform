@@ -235,7 +235,7 @@ export function TaskSessionPlannerR254({enabled,setEnabled,distribution,setDistr
     </div>:null}
   </section>;
 }
-function OneSessionR254({session,log,definitionId,executionId,busy,onCommand,reading,pageUnit,unit,todayDate}:{session:StoredTaskSessionR254;log:readonly SessionEntryR254[];definitionId:string;executionId:string|null;busy:boolean;onCommand:(c:NoorPersonalCommandInput)=>Promise<boolean>;reading:boolean;pageUnit:boolean;unit:string;todayDate?:string|undefined}):ReactElement{
+function OneSessionR254({session,log,definitionId,executionId,busy,onCommand,reading,pageUnit,unit,todayDate}:{session:StoredTaskSessionR254;log:readonly SessionEntryR254[];definitionId:string;executionId:string|null;busy:boolean;onCommand:(c:NoorPersonalCommandInput)=>Promise<boolean>;reading:boolean;pageUnit:boolean;unit:string;todayDate?:string|undefined|undefined}):ReactElement{
   const s=session,progress=sessionProgressR254(log,s.id),done=sessionFinishedR254(s,log),remainingTarget=sessionRemainingR285(s,log);
   const scheduledForAnotherDay=!!s.scheduledDate&&s.scheduledDate!==todayDate;
   const completionDay=sessionCompletionDayR293(s,log);
@@ -409,7 +409,7 @@ function TaskGeneralNoteR254({definitionId,revisionId,storedNote,busy,onCommand}
   </div>;
 }
 
-export function TaskSessionListR254({plan,log,definitionId,executionId,busy,onCommand,title,revisionId,taskGeneralNote="",unit="",todayDate,expanded=false}:{plan:StoredTaskSessionPlanR254;log:readonly SessionEntryR254[];definitionId:string;executionId:string|null;busy:boolean;onCommand:(c:NoorPersonalCommandInput)=>Promise<boolean>;title:string;revisionId?:string;taskGeneralNote?:string;unit?:string;todayDate?:string;expanded?:boolean}):ReactElement{
+export function TaskSessionListR254({plan,log,definitionId,executionId,busy,onCommand,title,revisionId,taskGeneralNote="",unit="",todayDate,expanded=false}:{plan:StoredTaskSessionPlanR254;log:readonly SessionEntryR254[];definitionId:string;executionId:string|null;busy:boolean;onCommand:(c:NoorPersonalCommandInput)=>Promise<boolean>;title:string;revisionId?:string;taskGeneralNote?:string;unit?:string;todayDate?:string|undefined;expanded?:boolean}):ReactElement{
   const count=plan.sessions.filter(s=>sessionFinishedR254(s,log)).length;
   const hasUnscheduled=plan.sessions.some(s=>!s.scheduledDate);
   return <details className="nts-list" data-testid="task-sessions-r254" open={expanded||undefined}>
