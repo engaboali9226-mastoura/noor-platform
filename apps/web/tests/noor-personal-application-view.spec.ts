@@ -384,8 +384,8 @@ test("daily percentage rounds the combined total and each session earns the task
 });
 
 const futurePrayerAt=new Date(Date.now()+3_600_000).toISOString();
-const today={kind:"success" as const,today:{personalDay:{id:"day",userId:"user",state:"Open",boundary:{localDate:"2026-10-24",timeZone:"Asia/Riyadh"}},islamicContext:{hijriDate:{day:13,month:5,year:1448},prayerTimes:{fajr:"2026-10-25T01:37:00.000Z",nextFajr:"2026-10-26T01:38:00.000Z",sunrise:"2026-10-25T02:54:00.000Z",dhuhr:"2026-10-25T08:38:00.000Z",asr:"2026-10-25T11:52:00.000Z",maghrib:"2026-10-25T14:20:00.000Z",isha:"2026-10-25T15:50:00.000Z"}},nextPrayer:{name:"Fajr",at:futurePrayerAt,secondsRemaining:3600},tasks:[{id:"e1",definitionId:"d1",kind:"Task",title:"تمرين",status:"Planned"}],habits:[{id:"e2",definitionId:"d2",kind:"Habit",title:"المشي",status:"Pending"}],automationPending:0}};
-const workspace={kind:"success" as const,workspace:{definitions:[{id:"d1",kind:"Task",title:"تمرين",state:"Active",category:"الصحة والرياضة",schedule:{kind:"Weekdays",weekdays:[0,2,4]},effectiveFromDate:"2026-10-25",importance:"Important"},{id:"d2",kind:"Habit",title:"المشي",state:"Active",category:"الصحة والرياضة",schedule:{kind:"Daily"},effectiveFromDate:"2026-10-25",importance:"Supporting"}],insights:{currentStreakDays:2,bestStreakDays:4,periods:{week:{windowDays:7,scheduled:2,completed:0,completionRate:0,successfulDays:0},month:{windowDays:30,scheduled:2,completed:0,completionRate:0,successfulDays:0},quarter:{windowDays:90,scheduled:2,completed:0,completionRate:0,successfulDays:0},year:{windowDays:365,scheduled:2,completed:0,completionRate:0,successfulDays:0}}}}};
+const today={kind:"success" as const,today:{personalDay:{id:"day",userId:"user",state:"Open",boundary:{localDate:"2026-10-24",timeZone:"Asia/Riyadh"}},islamicContext:{hijriDate:{day:13,month:5,year:1448},prayerTimes:{fajr:"2026-10-25T01:37:00.000Z",nextFajr:"2026-10-26T01:38:00.000Z",sunrise:"2026-10-25T02:54:00.000Z",dhuhr:"2026-10-25T08:38:00.000Z",asr:"2026-10-25T11:52:00.000Z",maghrib:"2026-10-25T14:20:00.000Z",isha:"2026-10-25T15:50:00.000Z"}},nextPrayer:{name:"Fajr",at:futurePrayerAt,secondsRemaining:3600},tasks:[{id:"e1",userId:"user",personalDayId:"day",version:1,definitionId:"d1",kind:"Task",title:"تمرين",status:"Planned"}],habits:[{id:"e2",userId:"user",personalDayId:"day",version:1,definitionId:"d2",kind:"Habit",title:"المشي",status:"Pending"}],automationPending:0}};
+const workspace={kind:"success" as const,workspace:{finance:{userId:"user",currency:"SAR",accounts:[],debts:[],entries:[],requests:[]},definitions:[{id:"d1",kind:"Task",title:"تمرين",state:"Active",category:"الصحة والرياضة",schedule:{kind:"Weekdays",weekdays:[0,2,4]},effectiveFromDate:"2026-10-25",importance:"Important"},{id:"d2",kind:"Habit",title:"المشي",state:"Active",category:"الصحة والرياضة",schedule:{kind:"Daily"},effectiveFromDate:"2026-10-25",importance:"Supporting"}],insights:{currentStreakDays:2,bestStreakDays:4,periods:{week:{windowDays:7,scheduled:2,completed:0,completionRate:0,successfulDays:0},month:{windowDays:30,scheduled:2,completed:0,completionRate:0,successfulDays:0},quarter:{windowDays:90,scheduled:2,completed:0,completionRate:0,successfulDays:0},year:{windowDays:365,scheduled:2,completed:0,completionRate:0,successfulDays:0}}}}};
 
 
 test("R287 regression: Personal renders a task with scheduled reading sessions without crashing the entire app",async()=>{
@@ -982,7 +982,8 @@ test("N7 mounted retry on online keeps Personal and coalesces focus",async()=>{
   await act(async()=>{t.dom.window.dispatchEvent(new t.dom.window.Event("online"));t.dom.window.dispatchEvent(new t.dom.window.Event("focus"));});
   assert.ok(t.container.querySelector('[data-testid="today-summary"]'));
   assert.equal(reads,2);
-  await act(async()=>{await new Promise(r=>setTimeout(r,1150));});
+  await waitForCondition(()=>reads>=3,"bounded retry after transient 503",6000);
+  await act(async()=>{});
   assert.equal(reads,3);
   assert.ok(t.container.querySelector('[data-testid="today-summary"]'));
   assert.equal(t.container.querySelector('[data-testid="n7-access-blocked"]'),null);
@@ -1091,7 +1092,8 @@ for(const scenario of ["transient","401","403","owner-mismatch","workspace-missi
   if(scenario==="transient"){
    assert.ok(t.container.querySelector('[data-testid="today-summary"]'));
    assert.doesNotMatch(t.container.textContent??"",/عنوان خارجي محدث/);
-   await act(async()=>{await new Promise(r=>setTimeout(r,1150));});
+   await waitForCondition(()=>todayReads>=2&&workspaceReads>=2,"bounded legacy split retry after transient 503",6000);
+   await act(async()=>{});
    assert.equal(todayReads,2);assert.equal(workspaceReads,2);
    assert.ok(t.container.querySelector('[data-testid="today-summary"]'));
    assert.equal(t.container.querySelector('.np-reconnect-notice-r296'),null);
