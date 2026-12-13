@@ -1001,6 +1001,61 @@ test("N7 mounted retry on online keeps Personal and coalesces focus",async()=>{
   assert.equal(t.container.querySelector('.np-reconnect-notice-r296'),null);
  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
 });
+test("N7 persistent 503 caps repeated online and focus at four reads across cycles",{timeout:26000},async()=>{
+ const t=installDom(),root=createRoot(t.container);
+ let reads=0,writes=0,receipts=0,recovered=false,linkOnline=true;
+ Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>"visible"});
+ Object.defineProperty(navigator,"onLine",{configurable:true,get:()=>linkOnline});
+ const body={...today.today,workspace:workspace.workspace};
+ const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status,headers:{"content-type":"application/json","X-Noor-Atomic-Save":"r386"}});
+ globalThis.fetch=async(url)=>{
+  const path=String(url);
+  if(path==="/api/noor/personal/today"){reads++;return reads===1||recovered?json(body):json({},503);}
+  if(path==="/api/noor/personal/command-receipt"){receipts++;return json({},503);}
+  if(path==="/api/noor/personal/command"){writes++;return json({},503);}
+  return json({current:{temperature_2m:29}});
+ };
+ try{
+  await fetchNoorPersonalToday();
+  await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:today,initialWorkspace:workspace})));
+  assert.equal(reads,1,"initial authorized hydration is separate from recovery's four-read budget");
+  const started=Date.now();
+  await act(async()=>{t.dom.window.dispatchEvent(new t.dom.window.Event("online"));t.dom.window.dispatchEvent(new t.dom.window.Event("focus"));});
+  assert.equal(reads,2);
+  await new Promise(resolve=>setTimeout(resolve,1200));
+  await act(async()=>{t.dom.window.dispatchEvent(new t.dom.window.Event("online"));t.dom.window.dispatchEvent(new t.dom.window.Event("focus"));t.dom.window.dispatchEvent(new t.dom.window.Event("pageshow"));});
+  await waitForCondition(()=>reads>=5,"exactly four authorized recovery reads during persistent 503",17000);
+  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,100));});
+  assert.equal(reads,5,"multiple events cannot trigger an extra cycle after exhausting four reads");
+  // Cross the original 15s focus cooldown: it must not reset an ongoing 503 episode.
+  const remaining=Math.max(0,15500-(Date.now()-started));
+  if(remaining)await new Promise(resolve=>setTimeout(resolve,remaining));
+  await act(async()=>{
+   t.dom.window.dispatchEvent(new t.dom.window.Event("online"));
+   t.dom.window.dispatchEvent(new t.dom.window.Event("focus"));
+   t.dom.window.dispatchEvent(new t.dom.window.Event("pageshow"));
+  });
+  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,100));});
+  assert.equal(reads,5,"automatic retries remain capped across cooldown and repeated foreground events");
+  assert.equal(writes,0,"a read-only recovery never submits a write");
+  assert.equal(receipts,0,"there are no receipt lookups without a due receipt");
+  assert.ok(t.container.querySelector('[data-testid="today-summary"]'),"a transient failure must not clear protected content");
+  assert.equal(t.container.querySelector('[data-testid="n7-access-blocked"]'),null);
+  // A genuine network offline->online transition begins a new bounded episode.
+  linkOnline=false;
+  await act(async()=>t.dom.window.dispatchEvent(new t.dom.window.Event("offline")));
+  linkOnline=true;recovered=true;
+  await act(async()=>{
+   t.dom.window.dispatchEvent(new t.dom.window.Event("online"));
+   t.dom.window.dispatchEvent(new t.dom.window.Event("focus"));
+  });
+  await waitForCondition(()=>reads===6,"a genuine reconnection may retry after outage exhaustion",2000);
+  await act(async()=>{});
+  assert.equal(writes,0);
+  assert.equal(receipts,0);
+  assert.equal(t.container.querySelector('.np-reconnect-notice-r296'),null);
+ }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
+});
 test("N7 mounted recovery waits for pending save",async()=>{
  const t=installDom({indexedDB:true}),root=createRoot(t.container);let reads=0,commandStarted=false;let rejectSave:(r:Response)=>void=()=>{};
  Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>"visible"});
