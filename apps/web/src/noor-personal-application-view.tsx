@@ -4601,9 +4601,9 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace, o
           blockAccess(read.kind);
           return read.kind==="session-required"?"session-required":"forbidden";
         }
-        // Receipt recovery has its own per-request budget; do not multiply it
-        // by the ordinary resume read's four-attempt retry loop.
-        return read.kind==="retryable"&&!shouldInspect?"retryable":"terminal";
+        // Do not multiply a due receipt batch by the ordinary read-retry budget.
+        // An online event with no receipts must still retry transient API 503s.
+        return read.kind==="retryable"&&dueReceipts.size===0&&attemptedReceipts.length===0?"retryable":"terminal";
         }finally{
           // A stale old-owner completion must never touch the new generation's budget.
           if(checkCurrent()){
