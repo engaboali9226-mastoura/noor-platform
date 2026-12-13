@@ -1001,11 +1001,15 @@ test("N7 mounted recovery waits for pending save",async()=>{
   await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:today,initialWorkspace:workspace})));
   await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"outbox hydration before new saves");
   await act(async()=>t.container.querySelector<HTMLInputElement>('input[aria-label="إتمام عادة المشي اليوم"]')!.click());
-  await act(async()=>t.dom.window.dispatchEvent(new t.dom.window.Event("online")));
   await act(async()=>waitForCondition(()=>commandStarted,"write-ahead save should reach the pending network request"));
-  assert.equal(reads,1);
+  // Check only reads after the command is genuinely in flight. Guarded preflight
+  // may have already used a canonical Today read to authorize this intent.
+  const readsWhileSavePending=reads;
+  await act(async()=>t.dom.window.dispatchEvent(new t.dom.window.Event("online")));
+  assert.equal(reads,readsWhileSavePending,"online must not read while a save is pending");
   await act(async()=>rejectSave(json({},503)));
-  await waitForCondition(()=>reads===2,"deferred projection read starts after the save settles");
+  await waitForCondition(()=>reads>readsWhileSavePending,"deferred projection read starts after the save settles");
+  assert.equal(reads,readsWhileSavePending+1);
   assert.ok(t.container.querySelector('.np-failed-save'));
  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
 });
@@ -1013,6 +1017,7 @@ test("N7 mounted recovery waits for pending save",async()=>{
 // N3: an older failure must not silently erase a more recent absolute completion.
 for(const atomic of [false,true])test(`N3 latest cancel survives failed predecessor (${atomic?"atomic":"legacy"})`,{timeout:10000},async()=>{
  const t=installDom(atomic?{indexedDB:true}:{}),root=createRoot(t.container);
+ if(atomic)Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>"visible"});
  const requests:{command:any;id:string|null;resolve:(r:Response)=>void}[]=[];
  const checkbox=()=>t.container.querySelector<HTMLInputElement>('[aria-label="إتمام عادة المشي اليوم"]')!;
  const retry=()=>[...t.container.querySelectorAll<HTMLButtonElement>('.np-failed-save button')].find(b=>b.textContent==='إعادة المحاولة')!;
@@ -1161,6 +1166,7 @@ test("N5 seven prayer choices and explicit late group excuse",async()=>{
 
 test("N3 new choice after lone uncertain atomic completion retains original receipt",{timeout:10000},async()=>{
  const t=installDom({indexedDB:true}),root=createRoot(t.container),requests:{command:any;id:string|null;resolve:(r:Response)=>void}[]=[];
+ Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>"visible"});
  const headers={"content-type":"application/json","X-Noor-Atomic-Save":"r386"};
  const check=()=>t.container.querySelector<HTMLInputElement>('[aria-label="إتمام عادة المشي اليوم"]')!;
  const reply=(completed:boolean)=>new Response(JSON.stringify({workspace:workspace.workspace,executions:[...today.today.tasks,...today.today.habits.map(e=>({...e,status:completed?'Completed':'Pending'}))],personalDayId:'day',materializationRequired:false}),{status:200,headers});
