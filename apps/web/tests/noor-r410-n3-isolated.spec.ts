@@ -74,14 +74,15 @@ const today = {
       },
     },
     nextPrayer: { name: "Fajr", at: "2026-10-25T02:37:00.000Z", secondsRemaining: 3600 },
-    tasks: [{ id: "e1", definitionId: "d1", kind: "Task", title: "تمرين", status: "Planned" }],
-    habits: [{ id: "e2", definitionId: "d2", kind: "Habit", title: "المشي", status: "Pending" }],
+    tasks: [{ id: "e1", userId:"user", personalDayId:"day", version:1, definitionId: "d1", kind: "Task", title: "تمرين", status: "Planned" }],
+    habits: [{ id: "e2", userId:"user", personalDayId:"day", version:1, definitionId: "d2", kind: "Habit", title: "المشي", status: "Pending" }],
     automationPending: 0,
   },
 };
 const workspace = {
   kind: "success" as const,
   workspace: {
+    finance: { userId:"user", currency:"SAR", accounts:[], debts:[], entries:[], requests:[] },
     definitions: [
       { id: "d1", kind: "Task", title: "تمرين", state: "Active", category: "الصحة والرياضة", schedule: { kind: "Weekdays", weekdays: [0, 2, 4] }, effectiveFromDate: "2026-10-25", importance: "Important" },
       { id: "d2", kind: "Habit", title: "المشي", state: "Active", category: "الصحة والرياضة", schedule: { kind: "Daily" }, effectiveFromDate: "2026-10-25", importance: "Supporting" },
