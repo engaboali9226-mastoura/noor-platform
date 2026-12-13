@@ -132,15 +132,17 @@ test("R410 keeps an uncertain atomic completion encrypted locally and never auto
     assert.equal(beforeAck.length, 1, "the immutable command must be durably stored before network acknowledgement");
     assert.equal(beforeAck[0]!.requestId, requests[0]!.id);
     assert.equal(beforeAck[0]!.body, JSON.stringify(requests[0]!.command));
-    act(() => requests[0]!.resolve(new Response("{}", { status: 503 })));
-    await waitForCondition(() => !!t.container.querySelector('[data-testid="r410-durable-recovery-review"]'), "uncertain write should remain visible for recovery review");
-    await waitForCondition(()=>[...t.container.querySelectorAll("button")].some(button=>button.textContent==="تحقق من إيصال الحفظ"),"mounted failure exposes receipt verification");
+    await act(async () => requests[0]!.resolve(new Response("{}", { status: 503 })));
+    // A claimed N2 completion stays visible through its original receipt
+    // verification action. The exhausted-retry review is not immediate.
+    await waitForCondition(()=>[...t.container.querySelectorAll("button")].some(button=>button.textContent==="تحقق من إيصال الحفظ"),"mounted uncertain completion retains explicit receipt verification");
     const afterFailure = await listNoorDurableOutboxEntries("user", t.indexedDB);
     assert.equal(afterFailure.length, 1, "ambiguous response must not delete the durable entry");
+    assert.equal(afterFailure[0]!.queue?.state, "possibly-dispatched", "an attempted command remains fenced against replay");
     assert.equal(afterFailure[0]!.requestId, requests[0]!.id);
     assert.equal(afterFailure[0]!.body, JSON.stringify(requests[0]!.command));
     assert.equal(requests.length, 1, "uncertain write must never be automatically replayed");
-    assert.ok(!t.container.querySelector('[data-testid="r410-durable-recovery-review"] button'), "mounted failures use their existing receipt control");
+    assert.match(t.container.textContent??"",/لم يتأكد الحفظ/, "uncertain status must be visible on the mounted page");
   } finally {
     await act(async () => root.unmount());
     t.restore();
