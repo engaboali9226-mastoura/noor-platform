@@ -1,4 +1,5 @@
 import {fetchNoorPersonalToday} from "../src/noor-personal-today-client.js";
+import {listNoorDurableOutboxEntries} from "../src/noor-personal-durable-outbox-r410.js";
 import {NoorContextHelp} from "../src/noor-context-help-r382.js";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -53,6 +54,16 @@ async function waitForCondition(predicate:()=>boolean,label:string,timeoutMs=300
   const deadline=Date.now()+timeoutMs;
   while(!predicate()&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,5));
   assert.ok(predicate(),label);
+}
+async function waitForOwnerOutboxCount(count:number,label:string,timeoutMs=3000){
+ const deadline=Date.now()+timeoutMs;
+ let entries=await listNoorDurableOutboxEntries("user");
+ while(entries.length!==count&&Date.now()<deadline){
+  await new Promise(resolve=>setTimeout(resolve,5));
+  entries=await listNoorDurableOutboxEntries("user");
+ }
+ assert.equal(entries.length,count,label);
+ return entries;
 }
 
 test("new task form saves a dated session per selected day and a separate topic",async()=>{
@@ -1014,7 +1025,7 @@ test("N7 mounted recovery waits for pending save",async()=>{
  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
 });
 
-// N3: an older failure must not silently erase a more recent absolute completion.
+// N3: a failed predecessor cannot silently erase a later saved choice.
 for(const atomic of [false,true])test(`N3 latest cancel survives failed predecessor (${atomic?"atomic":"legacy"})`,{timeout:10000},async()=>{
  const t=installDom(atomic?{indexedDB:true}:{}),root=createRoot(t.container);
  if(atomic)Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>"visible"});
@@ -1024,41 +1035,57 @@ for(const atomic of [false,true])test(`N3 latest cancel survives failed predeces
  const headers={"content-type":"application/json",...(atomic?{"X-Noor-Atomic-Save":"r386"}:{})};
  const reply=(completed:boolean)=>new Response(JSON.stringify({workspace:workspace.workspace,executions:[...today.today.tasks,...today.today.habits.map(e=>({...e,status:completed?'Completed':'Pending'}))],personalDayId:'day',materializationRequired:false}),{status:200,headers});
  globalThis.fetch=async(url,init)=>{
-   if(String(url).includes('/command'))return new Promise<Response>(resolve=>requests.push({command:JSON.parse(String(init?.body)),id:new Headers(init?.headers).get('X-Noor-Request-Id'),resolve}));
+   if(String(url)==='/api/noor/personal/command')return new Promise<Response>(resolve=>requests.push({command:JSON.parse(String(init?.body)),id:new Headers(init?.headers).get('X-Noor-Request-Id'),resolve}));
+   if(String(url)==='/api/noor/personal/command-receipt')return new Response(null,{status:503});
    if(String(url)==='/api/noor/personal/today')return new Response(JSON.stringify({...today.today,workspace:workspace.workspace}),{status:200,headers});
    return new Response('{}',{status:503});
  };
  try{
   if(atomic)await fetchNoorPersonalToday();
   await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:today,initialWorkspace:workspace})));
-  if(atomic)await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"outbox hydration before new saves");
-  await act(async()=>checkbox().click());
-  await act(async()=>checkbox().click());
-  await act(async()=>waitForCondition(()=>requests.length===1,"atomic write should dispatch after IndexedDB commit"));
-  assert.equal(checkbox().checked,false);assert.equal(requests.length,1);
-  await act(async()=>requests[0]!.resolve(new Response('{}',{status:503})));
-  assert.equal(requests.length,1,'do not automatically dispatch after an ambiguous save');
-  assert.match(t.container.querySelector('[data-testid="n3-latest-choice"]')?.textContent??'',/إلغاء الإتمام/);
-  await act(async()=>retry().click());
-  await act(async()=>waitForCondition(()=>requests.length===2,"retry should dispatch after the same intent is persisted"));
-  assert.equal(requests.length,2);
   if(atomic){
-    assert.ok(requests[0]!.id);assert.equal(requests[1]!.id,requests[0]!.id);
-    assert.deepEqual(requests[1]!.command,requests[0]!.command);
-    assert.equal(checkbox().checked,false,'old receipt must not flash checked');
-    await act(async()=>requests[1]!.resolve(reply(true)));
-    await act(async()=>waitForCondition(()=>requests.length===3,"newer absolute choice should dispatch after its own durable write"));
-    assert.equal(requests.length,3);assert.notEqual(requests[2]!.id,requests[0]!.id);
+   await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"outbox hydration before new saves");
+   await act(async()=>checkbox().click());
+   await waitForCondition(()=>requests.length===1&&checkbox().checked,"first conditional completion must be durably accepted and dispatched");
+   await act(async()=>checkbox().click());
+   const paired=await waitForOwnerOutboxCount(2,"latest cancel must be stored behind the unsettled predecessor");
+   const predecessor=paired.find(e=>e.requestId===requests[0]!.id)!;
+   const successor=paired.find(e=>e.entryId!==predecessor?.entryId)!;
+   assert.ok(predecessor&&successor);
+   assert.equal(predecessor.queue?.state,"possibly-dispatched");
+   assert.equal(successor.queue?.state,"queued");
+   assert.equal(successor.queue?.predecessorId,predecessor.entryId);
+   assert.equal(JSON.parse(successor.body).completed,false);
+   assert.notEqual(successor.requestId,predecessor.requestId);
+   await waitForCondition(()=>!checkbox().checked,"latest durable cancellation must be visible while predecessor is in flight");
+   await act(async()=>requests[0]!.resolve(new Response('{}',{status:503})));
+   await waitForCondition(()=>[...t.container.querySelectorAll('button')].some(b=>b.textContent==="تحقق من إيصال الحفظ"),"unconfirmed predecessor keeps explicit receipt verification");
+   const retained=await listNoorDurableOutboxEntries("user");
+   assert.equal(retained.length,2,"unconfirmed predecessor and latest cancellation must both remain encrypted");
+   assert.equal(retained.find(e=>e.entryId===predecessor.entryId)?.body,JSON.stringify(requests[0]!.command));
+   assert.equal(requests.length,1,"no old-ID replay or dependent cancellation before receipt proof");
+   assert.equal(checkbox().checked,false,"latest choice must not be lost on an ambiguous predecessor");
+  }else{
+   await act(async()=>checkbox().click());
+   await act(async()=>checkbox().click());
+   await act(async()=>waitForCondition(()=>requests.length===1,"legacy write dispatches"));
+   assert.equal(checkbox().checked,false);assert.equal(requests.length,1);
+   await act(async()=>requests[0]!.resolve(new Response('{}',{status:503})));
+   assert.equal(requests.length,1,'do not automatically dispatch after an ambiguous save');
+   assert.match(t.container.querySelector('[data-testid="n3-latest-choice"]')?.textContent??'',/إلغاء الإتمام/);
+   await act(async()=>retry().click());
+   await act(async()=>waitForCondition(()=>requests.length===2,"legacy retry should dispatch"));
+   assert.equal(requests.length,2);
+   assert.equal(requests.at(-1)!.command.completed,false);
+   await act(async()=>requests.at(-1)!.resolve(reply(false)));
+   assert.equal(checkbox().checked,false);
+   const recoveryReview=t.container.querySelector('[data-testid="r410-durable-recovery-review"]');
+   assert.equal(recoveryReview===null,true);
+   assert.equal(t.container.querySelector('.np-failed-save')===null,true);
   }
-  assert.equal(requests.at(-1)!.command.completed,false);
-  await act(async()=>requests.at(-1)!.resolve(reply(false)));
-  await waitForCondition(()=>t.container.querySelector('[data-testid="r410-durable-recovery-review"]')===null,"acknowledged durable intent should be removed from the recovery review");
-  assert.equal(checkbox().checked,false);
-  const recoveryReview=t.container.querySelector('[data-testid="r410-durable-recovery-review"]');
-  assert.equal(recoveryReview===null,true,"acknowledged durable intent should be removed from the recovery review");
-  assert.equal(t.container.querySelector('.np-failed-save')===null,true,"successful retry and latest choice should clear save notices");
  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
 });
+
 test('N4 plain task completion remains interactive while saving',async()=>{
  const t=installDom(),root=createRoot(t.container),requests:{command:any;resolve:(r:Response)=>void}[]=[];
  const button=()=>t.dom.window.document.querySelector<HTMLButtonElement>('.np-r331-task-done')!;
@@ -1169,9 +1196,9 @@ test("N3 new choice after lone uncertain atomic completion retains original rece
  Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>"visible"});
  const headers={"content-type":"application/json","X-Noor-Atomic-Save":"r386"};
  const check=()=>t.container.querySelector<HTMLInputElement>('[aria-label="إتمام عادة المشي اليوم"]')!;
- const reply=(completed:boolean)=>new Response(JSON.stringify({workspace:workspace.workspace,executions:[...today.today.tasks,...today.today.habits.map(e=>({...e,status:completed?'Completed':'Pending'}))],personalDayId:'day',materializationRequired:false}),{status:200,headers});
  globalThis.fetch=async(url,init)=>{
-   if(String(url).includes('/command'))return new Promise<Response>(resolve=>requests.push({command:JSON.parse(String(init?.body)),id:new Headers(init?.headers).get('X-Noor-Request-Id'),resolve}));
+   if(String(url)==='/api/noor/personal/command')return new Promise<Response>(resolve=>requests.push({command:JSON.parse(String(init?.body)),id:new Headers(init?.headers).get('X-Noor-Request-Id'),resolve}));
+   if(String(url)==='/api/noor/personal/command-receipt')return new Response(null,{status:503});
    if(String(url)==='/api/noor/personal/today')return new Response(JSON.stringify({...today.today,workspace:workspace.workspace}),{status:200,headers});
    return new Response('{}',{status:503});
  };
@@ -1180,19 +1207,31 @@ test("N3 new choice after lone uncertain atomic completion retains original rece
   await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:today,initialWorkspace:workspace})));
   await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"outbox hydration before new saves");
   await act(async()=>check().click());
-  await act(async()=>waitForCondition(()=>requests.length===1,"first atomic completion should dispatch after local persistence"));
+  await waitForCondition(()=>requests.length===1,"first atomic completion must dispatch only after local persistence");
   await act(async()=>requests[0]!.resolve(new Response('{}',{status:503})));
-  assert.equal(check().checked,false);assert.ok(requests[0]!.id);
-  await act(async()=>check().click());assert.equal(requests.length,1);
-  assert.match(t.container.querySelector('[data-testid="n3-latest-choice"]')?.textContent??'',/إتمام/);
-  await act(async()=>[...t.container.querySelectorAll<HTMLButtonElement>('.np-failed-save button')].find(b=>b.textContent==='إعادة المحاولة')!.click());
-  await act(async()=>waitForCondition(()=>requests.length===2,"atomic retry should dispatch after local persistence"));
-  assert.equal(requests.length,2);assert.equal(requests[1]!.id,requests[0]!.id);assert.deepEqual(requests[1]!.command,requests[0]!.command);
-  await act(async()=>requests[1]!.resolve(reply(true)));
-  await waitForCondition(()=>t.container.querySelector('[data-testid="r410-durable-recovery-review"]')===null,"confirmed receipt should clear the durable recovery review");
-  // The latest absolute value is already satisfied by the confirmed receipt.
-  assert.equal(requests.length,2,'same intended value does not need a second write');
-  assert.equal(check().checked,true);assert.equal(t.container.querySelector('.np-failed-save'),null);
+  await waitForCondition(()=>[...t.container.querySelectorAll('button')].some(b=>b.textContent==="تحقق من إيصال الحفظ"),"original uncertain request has explicit receipt verification");
+  const before=await listNoorDurableOutboxEntries("user");
+  assert.equal(before.length,1);
+  const original=before[0]!;
+  assert.equal(original.queue?.state,"possibly-dispatched");
+  assert.equal(original.requestId,requests[0]!.id);
+  assert.equal(original.body,JSON.stringify(requests[0]!.command));
+  // Preserve exactly the user's new explicit choice, even if the screen still
+  // shows a pending local result; never regenerate the predecessor's bytes.
+  const nextCompleted=!check().checked;
+  await act(async()=>check().click());
+  const after=await waitForOwnerOutboxCount(2,"new explicit choice is durably chained without replay");
+  const prior=after.find(e=>e.entryId===original.entryId)!;
+  const successor=after.find(e=>e.entryId!==original.entryId)!;
+  assert.equal(prior?.requestId,original.requestId);
+  assert.equal(prior?.body,original.body);
+  assert.equal(prior?.queue?.state,"possibly-dispatched");
+  assert.ok(successor);
+  assert.equal(successor.queue?.state,"queued");
+  assert.equal(successor.queue?.predecessorId,original.entryId);
+  assert.notEqual(successor.requestId,original.requestId);
+  assert.equal(JSON.parse(successor.body).completed,nextCompleted);
+  assert.equal(requests.length,1,"no dependent write before receipt proof and no automatic same-ID replay");
  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
 },{timeout:10000});
 
