@@ -4261,8 +4261,12 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace, o
   const resumeKick=useRef<(force?:boolean)=>void>(()=>{});
   const resumeDeferred=useRef(false);
   const ownerRef=useRef<string|null>(null);
+  // A completed four-read 503 recovery exhausts this owner's automatic outage episode.
+  // Only an explicit retry, a genuine offline/online transition, or a new owner resets it.
+  const resumeOutage=useRef<{owner:string|null;exhausted:boolean}>({owner:null,exhausted:false});
   const durableOwnerId=result?.kind==="success"&&isRecord(result.today)&&isRecord(result.today.personalDay)&&typeof result.today.personalDay.userId==="string"?result.today.personalDay.userId:null;
   if(ownerRef.current!==durableOwnerId){
+    resumeOutage.current={owner:durableOwnerId,exhausted:false};
     receiptOwnerGeneration.current++;
     receiptBatchCursor.current=null;
     completionController.current=null;completionProjection.current=undefined;completionRequested.current=false;
@@ -4487,7 +4491,11 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace, o
   // Read the authenticated server state again without replacing the mounted PWA or dirty editors.
   const reconnect=async()=>{
     if(reconnecting||accessBlocked.current)return;
-    if(ownerRef.current){completionRequested.current=true;if(!resumeRefreshRef.current.pending)receiptBatchRequested.current=true;resumeKick.current(true);return;}
+    if(ownerRef.current){
+      // User-initiated recovery is a new episode, unlike automatic online/focus noise.
+      resumeOutage.current.exhausted=false;
+      completionRequested.current=true;if(!resumeRefreshRef.current.pending)receiptBatchRequested.current=true;resumeKick.current(true);return;
+    }
     if(commandInFlight.current||durableWriteInFlight.current||fastQueue.current.length||orderQueue.current.length||fastRunning.current||orderRunning.current){
       setActionError("هناك حفظ جارٍ. جرّب التحديث بعد اكتماله.");return;
     }
@@ -4511,7 +4519,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace, o
 
   useEffect(() => {
     const tick=()=>setNowMs(Date.now());
-    let disposed=false,lastOnline=-Infinity;
+    let disposed=false,lastOnline=-Infinity,wasOffline=false;
     const hasWrites=()=>commandInFlight.current||durableWriteInFlight.current||fastQueue.current.length>0||orderQueue.current.length>0||fastRunning.current||orderRunning.current;
     const eligible=()=>!disposed&&alive.current&&!accessBlocked.current&&!logoutInFlight.current&&navigator.onLine!==false&&document.visibilityState==="visible"&&!hasWrites()&&!prayerRefreshRef.current.pending&&!receiptInspectingRef.current;
     const recovery=createResumeRecovery({
@@ -4618,14 +4626,20 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace, o
     });
     const resumeAtomic=(force=false)=>{
       const state=resumeRefreshRef.current;
-      if(disposed||accessBlocked.current||logoutInFlight.current||state.pending)return;
+      if(disposed||accessBlocked.current||logoutInFlight.current||state.pending||resumeOutage.current.exhausted)return;
       if(!eligible()){resumeDeferred.current=true;return;}
       const at=Date.now();
       if(!force&&!resumeDeferred.current&&at-state.lastAttemptAt<15_000)return;
       resumeDeferred.current=false;state.lastAttemptAt=at;state.pending=true;
+      const cycleOwner=ownerRef.current,cycleGeneration=receiptOwnerGeneration.current;
       const sequence=++syncSequence.current;setSyncing(true);setReconnecting(true);
       void recovery.resume().then(outcome=>{
-        if(disposed||!alive.current||accessBlocked.current)return;
+        if(disposed||!alive.current||accessBlocked.current||ownerRef.current!==cycleOwner||receiptOwnerGeneration.current!==cycleGeneration)return;
+        if(outcome==="retryable"){
+          // Exhaustion applies across automatic foreground events, not just one cycle.
+          resumeOutage.current.exhausted=true;
+          resumeDeferred.current=false;
+        }else if(outcome==="ready")resumeOutage.current.exhausted=false;
         if(outcome==="deferred")resumeDeferred.current=true;
         else if(!resumeDeferred.current&&(outcome==="retryable"||outcome==="terminal"))setConnectionWarning(true);
       }).finally(()=>{
@@ -4659,8 +4673,16 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace, o
       });
     };
     const visible=()=>{recoveryWake.current();if(document.visibilityState==="visible")resume();};
-    const online=()=>{recoveryWake.current();const at=Date.now();if(at-lastOnline<1000)return;lastOnline=at;if(ownerRef.current){completionRequested.current=true;receiptBatchRequested.current=true;if(resumeRefreshRef.current.pending){resumeDeferred.current=true;return;}resumeAtomic(true);}};
-    const offline=()=>recoveryWake.current();
+    const online=()=>{
+      recoveryWake.current();
+      if(wasOffline&&navigator.onLine!==false){
+        wasOffline=false;
+        resumeOutage.current.exhausted=false;
+      }
+      const at=Date.now();if(at-lastOnline<1000)return;lastOnline=at;
+      if(ownerRef.current){completionRequested.current=true;receiptBatchRequested.current=true;if(resumeRefreshRef.current.pending){resumeDeferred.current=true;return;}resumeAtomic(true);}
+    };
+    const offline=()=>{if(navigator.onLine===false)wasOffline=true;recoveryWake.current();};
     window.addEventListener("offline",offline);
     window.addEventListener("online",online);
     const timer=window.setInterval(tick,1000);
