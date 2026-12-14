@@ -4575,7 +4575,6 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace, o
           if(!current||!workspace)return "terminal";
           materializedBeverages.current={view:current,workspace};
           setResult({kind:"success",today:read.snapshot});setWorkspaceResult({kind:"success",workspace:read.snapshot.workspace});
-          setConnectionWarning(false);
           const settledReceipts=new Set<FastChange>();
           if(isRecord(read.snapshot.workspace)&&isRecord(read.snapshot.workspace.finance)&&read.snapshot.workspace.finance.userId===owner){
             for(const result of checked){
@@ -4639,7 +4638,10 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace, o
           // Exhaustion applies across automatic foreground events, not just one cycle.
           resumeOutage.current.exhausted=true;
           resumeDeferred.current=false;
-        }else if(outcome==="ready")resumeOutage.current.exhausted=false;
+        }else if(outcome==="ready"){
+          resumeOutage.current.exhausted=false;
+          setConnectionWarning(false);
+        }
         if(outcome==="deferred")resumeDeferred.current=true;
         else if(!resumeDeferred.current&&(outcome==="retryable"||outcome==="terminal"))setConnectionWarning(true);
       }).finally(()=>{
