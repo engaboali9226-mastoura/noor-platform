@@ -11,9 +11,12 @@ test("N2 actual HTTP, trusted session and coordinator verify only an exact recei
  const requestId="client-12345678-1234-4234-8234-123456789abc";
  const command={type:"set-execution-completed",executionId:"execution-1",completed:true};
  const receipt={...commandFingerprints({owner:"user-1",requestId,command,keys,activeKeyId:"old"}).active,revision:1};
+ const prayerId="client-32345678-1234-4234-8234-123456789abc";
+ const prayer={type:"record-prayer-r331",localDate:"2026-10-24",key:"dhuhr",mode:"group",timing:"late",lateGroupExcuse:"excused",expectedRecordedAt:null};
+ const prayerReceipt={...commandFingerprints({owner:"user-1",requestId:prayerId,command:prayer,keys,activeKeyId:"old"}).active,revision:2};
  const seen:any[]=[];let loads=0,commits=0,legacy=0;
  const atomic=createR386RuntimeSaveCandidate({database:null,keys,activeKeyId:"new",clock:{now:()=>"2026-10-24T12:00:00Z"},sqlCommit:{
-  async lookup(input:any){seen.push(input);return input.serverResolvedOwnerId==="user-1"&&input.requestId===requestId?receipt:null;},
+  async lookup(input:any){seen.push(input);return input.serverResolvedOwnerId!=="user-1"?null:input.requestId===requestId?receipt:input.requestId===prayerId?prayerReceipt:null;},
   async load(){loads++;throw Error("unexpected load");},async commit(){commits++;throw Error("unexpected commit");}
  }});
  const op=new PersonalControlOperation({isRuntimeRunning:()=>true,
@@ -34,6 +37,13 @@ test("N2 actual HTTP, trusted session and coordinator verify only an exact recei
   const send=(over:Record<string,string>={},body=JSON.stringify(command))=>fetch(url,{method:"POST",headers:{...headers,...over},body,redirect:"error"});
   const ok=await send();assert.equal(ok.status,204);assert.equal(ok.headers.get("X-Noor-Receipt-Check"),"r386");assert.equal(ok.headers.get("cache-control"),"no-store");assert.equal(await ok.text(),"");
   assert.deepEqual(seen,[{trustedNoorSessionId:"session-1",serverResolvedOwnerId:"user-1",requestId}]);
+  const prayerHeaders={"X-Noor-Request-Id":prayerId};
+  const verifiedPrayer=await send(prayerHeaders,JSON.stringify(prayer));
+  assert.equal(verifiedPrayer.status,204);
+  assert.equal(verifiedPrayer.headers.get("X-Noor-Receipt-Check"),"r386");
+  assert.equal((await send(prayerHeaders,JSON.stringify({...prayer,lateGroupExcuse:"unexcused"}))).status,503);
+  assert.equal((await send({...prayerHeaders,Cookie:"noor_session=session-2"},JSON.stringify(prayer))).status,503);
+  assert.equal((await send({...prayerHeaders,Cookie:"noor_session=expired"},JSON.stringify(prayer))).status,401);
   const before=seen.length;
   const deny=[
    [{Origin:"https://foreign.test"},JSON.stringify(command),403],

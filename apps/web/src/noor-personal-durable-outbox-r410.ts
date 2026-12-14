@@ -218,6 +218,7 @@ export async function deleteNoorDurableOutboxEntry(
   ownerId: string,
   entryId: string,
   factory: IDBFactory = indexedDB,
+  expected?: Readonly<{body:string; isCurrent:()=>boolean}>,
 ): Promise<void> {
   const db = await openDatabase(factory);
   try {
@@ -230,14 +231,16 @@ export async function deleteNoorDurableOutboxEntry(
       request(readTx.objectStore(ENTRY_STORE).get([ownerId, entryId])) as Promise<EncryptedRecord | undefined>, transactionDone(readTx),
     ]);
     if (!old) return;
-    if ((await decodeRecord(old, ownerId, key)).queue) throw new Error("OUTBOX_QUEUE_REQUIRES_EXACT_SETTLEMENT");
+    const decoded = await decodeRecord(old, ownerId, key);
+    if (decoded.queue) throw new Error("OUTBOX_QUEUE_REQUIRES_EXACT_SETTLEMENT");
+    if (expected && (decoded.body!==expected.body || !expected.isCurrent())) throw new Error("OUTBOX_ENTRY_CHANGED");
     const tx = db.transaction(ENTRY_STORE, "readwrite"), done = transactionDone(tx);
     const store = tx.objectStore(ENTRY_STORE), read = store.get([ownerId, entryId]);
     let retained = false;
     read.onsuccess = () => {
       const actual = read.result as EncryptedRecord | undefined;
       if (!actual) return;
-      if (!sameRecords([old], [actual])) { retained = true; return; }
+      if ((expected && !expected.isCurrent()) || !sameRecords([old], [actual])) { retained = true; return; }
       store.delete([ownerId, entryId]);
     };
     await done;
