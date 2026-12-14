@@ -148,10 +148,15 @@ test("prayer habit opens the prayer editor and saves against its own execution",
   await act(async()=>save.click());
   assert.equal((commands[0] as {habitExecutionId:string})?.habitExecutionId,"e2");
   assert.equal(document.querySelector('.np-prayer-record-dialog'),null);
-  assert.equal(checkbox.getAttribute("aria-checked"),"true");
+  assert.equal(checkbox.getAttribute("aria-checked"),"false","unacknowledged prayer must not appear saved");
+  assert.equal(checkbox.getAttribute("aria-busy"),"true");
+  assert.equal(checkbox.disabled,true);
+  assert.equal(checkbox.textContent,"…");
+  assert.match(checkbox.getAttribute("aria-label")??"",/قيد حفظ أداء صلاة الفجر/);
   assert.match(t.container.querySelector(".np-day-achievement-copy")!.textContent!,/1 من 2/);
   await act(async()=>resolveSave(new Response(null,{status:503})));
   assert.equal(checkbox.getAttribute("aria-checked"),"false");
+  assert.equal(checkbox.getAttribute("aria-busy"),"false");
   assert.ok(t.container.querySelector(".np-failed-save"));
  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
 });
@@ -242,9 +247,13 @@ test("midnight rollover keeps compact task cards and past prayer recording on it
   assert.ok(editor);
   await act(async()=>[...editor.querySelectorAll<HTMLButtonElement>("button")].find(button=>button.textContent==="حفظ الأداء")!.click());
   assert.deepEqual(command,{type:"record-prayer-r331",localDate:date,key:"asr",mode:"group",timing:"ontime",expectedRecordedAt:null,habitExecutionId:"past-asr"});
-  assert.equal(checkbox.getAttribute("aria-checked"),"true");
+  assert.equal(checkbox.getAttribute("aria-checked"),"false","past prayer must remain unconfirmed while saving");
+  assert.equal(checkbox.getAttribute("aria-busy"),"true");
+  assert.equal(checkbox.disabled,true);
+  assert.equal(checkbox.textContent,"…");
   await act(async()=>resolveSave(new Response(null,{status:503})));
   assert.equal(checkbox.getAttribute("aria-checked"),"false");
+  assert.equal(checkbox.getAttribute("aria-busy"),"false");
  }finally{await act(async()=>root.unmount());Date.now=originalNow;t.dom.window.setInterval=originalInterval;t.restore();t.dom.window.close();}
 });
 
