@@ -462,7 +462,7 @@ implements PersonalControlExecutor {
 
   public async inspectCommandReceipt(input:Readonly<{sessionId:string|null;command:unknown;requestId?:string}>):Promise<Readonly<{status:204|400|401|403|503}>>{
     const command=parsePersonalCommand(input.command);
-    if(!command||(command.type!=="set-execution-completed"&&command.type!=="correct-historical-execution")||!validCandidateClientRequestId(input.requestId))return empty(400);
+    if(!command||(command.type!=="set-execution-completed"&&command.type!=="correct-historical-execution"&&command.type!=="record-prayer-r331")||!validCandidateClientRequestId(input.requestId))return empty(400);
     const resolved=await this.resolveUser(input.sessionId);
     if(resolved.kind==="error")return empty(resolved.status);
     if(!input.sessionId)return empty(401);

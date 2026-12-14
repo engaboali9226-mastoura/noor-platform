@@ -148,10 +148,15 @@ test("prayer habit opens the prayer editor and saves against its own execution",
   await act(async()=>save.click());
   assert.equal((commands[0] as {habitExecutionId:string})?.habitExecutionId,"e2");
   assert.equal(document.querySelector('.np-prayer-record-dialog'),null);
-  assert.equal(checkbox.getAttribute("aria-checked"),"true");
+  assert.equal(checkbox.getAttribute("aria-checked"),"false","unacknowledged prayer must not appear saved");
+  assert.equal(checkbox.getAttribute("aria-busy"),"true");
+  assert.equal(checkbox.disabled,true);
+  assert.equal(checkbox.textContent,"…");
+  assert.match(checkbox.getAttribute("aria-label")??"",/قيد حفظ أداء صلاة الفجر/);
   assert.match(t.container.querySelector(".np-day-achievement-copy")!.textContent!,/1 من 2/);
   await act(async()=>resolveSave(new Response(null,{status:503})));
   assert.equal(checkbox.getAttribute("aria-checked"),"false");
+  assert.equal(checkbox.getAttribute("aria-busy"),"false");
   assert.ok(t.container.querySelector(".np-failed-save"));
  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
 });
@@ -242,9 +247,13 @@ test("midnight rollover keeps compact task cards and past prayer recording on it
   assert.ok(editor);
   await act(async()=>[...editor.querySelectorAll<HTMLButtonElement>("button")].find(button=>button.textContent==="حفظ الأداء")!.click());
   assert.deepEqual(command,{type:"record-prayer-r331",localDate:date,key:"asr",mode:"group",timing:"ontime",expectedRecordedAt:null,habitExecutionId:"past-asr"});
-  assert.equal(checkbox.getAttribute("aria-checked"),"true");
+  assert.equal(checkbox.getAttribute("aria-checked"),"false","past prayer must remain unconfirmed while saving");
+  assert.equal(checkbox.getAttribute("aria-busy"),"true");
+  assert.equal(checkbox.disabled,true);
+  assert.equal(checkbox.textContent,"…");
   await act(async()=>resolveSave(new Response(null,{status:503})));
   assert.equal(checkbox.getAttribute("aria-checked"),"false");
+  assert.equal(checkbox.getAttribute("aria-busy"),"false");
  }finally{await act(async()=>root.unmount());Date.now=originalNow;t.dom.window.setInterval=originalInterval;t.restore();t.dom.window.close();}
 });
 
@@ -1316,37 +1325,225 @@ test("N2 direct location save warns before leaving until request settles",async(
   assert.equal(warned(),false);assert.equal(routeWarned(),false);
  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
 });
-test("N3 uncertain prayer receipt cannot be replaced by another choice",async()=>{
- const t=installDom({indexedDB:true}),root=createRoot(t.container),requests:{command:any;id:string|null;resolve:(r:Response)=>void}[]=[];
- const input={...workspace,workspace:{...workspace.workspace,definitions:[workspace.workspace.definitions[0]!,{...workspace.workspace.definitions[1]!,title:"صلاة الفجر"}]}};
- const initialResult={...today,today:{...today.today,islamicContext:{...today.today.islamicContext,prayerTimes:{...today.today.islamicContext.prayerTimes,fajr:new Date(Date.now()-60_000).toISOString()}}}};
+test("R318 five queued prayers persist, with a lost ACK verified after remount without replay",async()=>{
+ const t=installDom({indexedDB:true});
+ let root=createRoot(t.container);
+ Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>"visible"});
+ let logoutCalls=0;
+ const keys=["fajr","dhuhr","asr","maghrib","isha"] as const;
+ const date=today.today.personalDay.boundary.localDate;
+ const times=Object.fromEntries(keys.map((key,i)=>[key,new Date(Date.now()-(5-i)*60000).toISOString()]));
+ const initialResult={...today,today:{...today.today,nextPrayer:null,islamicContext:{...today.today.islamicContext,prayerTimes:{...today.today.islamicContext.prayerTimes,...times}}}};
+ const records=new Map<string,Record<string,unknown>>();
+ const requests:{key:string;id:string;body:string}[]=[];
+ const lookups:{id:string;body:string}[]=[];
+ let release=()=>{};
+ const firstResponse=new Promise<void>(resolve=>{release=resolve;});
  const headers={"content-type":"application/json","X-Noor-Atomic-Save":"r386"};
+ const snapshot=()=>({...initialResult.today,workspace:{...workspace.workspace,prayerHistoryR331:[{date,records:[...records.values()]}]}});
+ const ok=(value:unknown)=>new Response(JSON.stringify(value),{status:200,headers});
  globalThis.fetch=async(url,init)=>{
-  if(String(url).includes('/command'))return new Promise<Response>(resolve=>requests.push({command:JSON.parse(String(init?.body)),id:new Headers(init?.headers).get('X-Noor-Request-Id'),resolve}));
-  if(String(url).endsWith('/today'))return new Response(JSON.stringify({...initialResult.today,workspace:input.workspace}),{status:200,headers});
-  return new Response('{}',{status:503});
+  const path=String(url),body=String(init?.body),id=new Headers(init?.headers).get("X-Noor-Request-Id")??"";
+  if(path.endsWith("/command-receipt")){
+   lookups.push({id,body});
+   const exact=requests.some(row=>row.id===id&&row.body===body&&records.has(row.key));
+   return new Response(null,{status:exact?204:503,headers:exact?{"X-Noor-Receipt-Check":"r386"}:{}});
+  }
+  if(path.endsWith("/command")){
+   const command=JSON.parse(body);
+   assert.equal(command.type,"record-prayer-r331");
+   assert.equal(command.localDate,date);
+   assert.equal(command.expectedRecordedAt,null);
+   requests.push({key:command.key,id,body});
+   if(requests.length===1)await firstResponse;
+   records.set(command.key,{key:command.key,mode:command.mode,timing:command.timing,
+     ...(command.lateGroupExcuse?{lateGroupExcuse:command.lateGroupExcuse}:{}),recordedAt:new Date().toISOString()});
+   return new Response(null,{status:command.key==="dhuhr"?503:204,headers});
+  }
+  if(path.endsWith("/session/logout")){logoutCalls++;return new Response(null,{status:204});}
+  if(path.endsWith("/today"))return ok(snapshot());
+  return ok({current:{temperature_2m:29}});
  };
- const choice=()=>t.container.querySelector<HTMLButtonElement>('[role="checkbox"][aria-label="تسجيل أداء صلاة الفجر"]')!;
- const click=async(label:string,selector='.np-prayer-record-dialog button')=>act(async()=>{const b=[...document.querySelectorAll<HTMLButtonElement>(selector)].find(b=>b.textContent?.trim()===label);assert.ok(b,label);b.click();});
- try{
+ const mount=async()=>{
   await fetchNoorPersonalToday();
-  await act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult,initialWorkspace:input})));
-  await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"outbox hydration before new saves");
-  await act(async()=>choice().click());await click('جماعة بعد وقتها بعذر');await click('حفظ الأداء');
-  await act(async()=>waitForCondition(()=>requests.length===1,"prayer command should dispatch after local persistence"));
-  assert.equal(requests.length,1);assert.ok(requests[0]!.id);
-  await act(async()=>requests[0]!.resolve(new Response('{}',{status:503})));
-  await act(async()=>choice().click());await click('جماعة بعد وقتها بغير عذر');await click('حفظ الأداء');
-  assert.equal(requests.length,1);assert.ok(t.container.querySelector('.np-failed-save'));
+  await act(async()=>root.render(createElement(NoorPersonalApplicationView,{
+   initialResult:{kind:"success",today:snapshot()},initialWorkspace:{kind:"success",workspace:snapshot().workspace}
+  })));
+  await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"outbox hydrated");
+ };
+ const row=(key:string)=>t.container.querySelector<HTMLButtonElement>(`[data-prayer-key="${key}"] .np-r331-prayer-record`)!;
+ const click=async(label:string)=>act(async()=>{
+  const button=[...document.querySelectorAll<HTMLButtonElement>(".np-prayer-record-dialog button")].find(item=>item.textContent?.trim()===label);
+  assert.ok(button,label);button.click();
+ });
+ try{
+  await mount();
+  for(const [i,key] of keys.entries()){
+   assert.ok(row(key)&&!row(key).disabled,key);
+   await act(async()=>row(key).click());
+   if(i===1)await click("جماعة بعد وقتها بعذر");
+   if(i===2)await click("جماعة بعد وقتها بغير عذر");
+   await click("حفظ الأداء");
+   assert.equal(row(key).getAttribute("aria-checked"),"false","pending must not read as saved");
+   assert.equal(row(key).getAttribute("aria-busy"),"true");
+  }
+  await waitForCondition(()=>requests.length===1,"first prayer dispatched after encrypted persistence");
+  assert.equal(requests.length,1,"only the first save may dispatch while its response is held");
+  await act(async()=>t.container.querySelector<HTMLButtonElement>('[aria-label="الملف الشخصي"]')!.click());
+  const logout=[...t.container.querySelectorAll<HTMLButtonElement>("button")].find(button=>button.textContent?.trim()==="تسجيل الخروج");
+  assert.ok(logout);
+  await act(async()=>logout.click());
+  assert.equal(logoutCalls,0,"logout must not abandon pending prayer saves");
+  assert.match(t.container.textContent??"",/توجد تغييرات قيد الحفظ/);
+  await act(async()=>t.container.querySelector<HTMLButtonElement>('[data-testid="r324-nav-home"]')!.click());
+  await act(async()=>release());
+  await waitForCondition(()=>requests.length===5&&keys.every(key=>row(key).getAttribute("aria-busy")==="false"),"five saves drained");
+  assert.deepEqual(requests.map(item=>item.key),keys);
+  assert.equal(new Set(requests.map(item=>item.id)).size,5);
+  assert.equal(records.size,5);
+  assert.equal(JSON.parse(requests[1]!.body).lateGroupExcuse,"excused");
+  assert.equal(JSON.parse(requests[2]!.body).lateGroupExcuse,"unexcused");
+  const retained=await listNoorDurableOutboxEntries("user");
+  assert.equal(retained.length,1);
+  assert.equal(retained[0]!.body,requests[1]!.body);
+  assert.equal(lookups.length,0);
+  await act(async()=>root.unmount());root=createRoot(t.container);
+  await mount();
+  assert.ok(keys.every(key=>row(key).getAttribute("aria-checked")==="true"),"five committed records survive remount");
+  await act(async()=>row("dhuhr").click());
+  await click("جماعة بعد وقتها بغير عذر");
+  await click("حفظ الأداء");
+  assert.equal(requests.length,5,"old durable prayer must fence a replacement after remount");
   await act(async()=>document.querySelector<HTMLButtonElement>('[aria-label="إغلاق تسجيل الصلاة"]')!.click());
-  await click('إعادة المحاولة','.np-failed-save button');
-  await act(async()=>waitForCondition(()=>requests.length===2,"prayer retry should dispatch after local persistence"));
-  assert.equal(requests.length,2);assert.equal(requests[1]!.id,requests[0]!.id);assert.deepEqual(requests[1]!.command,requests[0]!.command);
-  const confirmed={...input.workspace,prayerHistoryR331:[{date:requests[0]!.command.localDate,records:[{key:'fajr',mode:'group',timing:'late',lateGroupExcuse:'excused',recordedAt:new Date().toISOString()}]}]};
-  await act(async()=>requests[1]!.resolve(new Response(JSON.stringify({workspace:confirmed,executions:[...initialResult.today.tasks,...initialResult.today.habits.map(e=>({...e,status:'Completed'}))],personalDayId:'day',materializationRequired:false}),{status:200,headers})));
-  await waitForCondition(()=>t.container.querySelector('[data-testid="r410-durable-recovery-review"]')===null,"confirmed prayer receipt should clear the durable recovery review");
-  assert.equal(t.container.querySelector('.np-failed-save'),null);
- }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
+  await act(async()=>t.container.querySelector<HTMLButtonElement>('[data-testid="r318-prayer-receipt"] button')!.click());
+  await waitForCondition(()=>!t.container.querySelector('[data-testid="r318-prayer-receipt"]'),"exact read-only receipt settled");
+  assert.deepEqual(lookups,[{id:requests[1]!.id,body:requests[1]!.body}]);
+  assert.equal(requests.length,5,"receipt inspection must not write again");
+  assert.deepEqual(await listNoorDurableOutboxEntries("user"),[]);
+ }finally{release();await act(async()=>root.unmount());t.restore();t.dom.window.close();}
+});
+
+test("R318 logout waits for hydration and the current owner’s remounted prayer receipt",async(context)=>{
+ const t=installDom({indexedDB:true});
+ let root=createRoot(t.container);
+ Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>"visible"});
+ const logoutOwners:string[]=[];
+ let owner="user";
+ const keys=["fajr","dhuhr","asr","maghrib","isha"] as const;
+ const date=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Riyadh",year:"numeric",month:"2-digit",day:"2-digit"}).format(Date.now());
+ const times=Object.fromEntries(keys.map((key,i)=>[key,new Date(Date.now()-(5-i)*60000).toISOString()]));
+ const initialResult={...today,today:{...today.today,nextPrayer:null,personalDay:{...today.today.personalDay,boundary:{...today.today.personalDay.boundary,localDate:date}},islamicContext:{...today.today.islamicContext,prayerTimes:{...today.today.islamicContext.prayerTimes,...times,sunrise:new Date(Date.now()-270000).toISOString(),nextFajr:new Date(Date.now()+12*3600000).toISOString()}}}};
+ const records=new Map<string,Record<string,unknown>>();
+ const requests:{key:string;id:string;body:string}[]=[];
+ const lookups:{id:string;body:string}[]=[];
+ const headers={"content-type":"application/json","X-Noor-Atomic-Save":"r386"};
+ const snapshot=()=>({
+  ...initialResult.today,
+  personalDay:{...initialResult.today.personalDay,userId:owner},
+  workspace:{...workspace.workspace,prayerHistoryR331:owner==="user"?[{date,records:[...records.values()]}]:[]}
+ });
+ const ok=(value:unknown)=>new Response(JSON.stringify(value),{status:200,headers});
+ globalThis.fetch=async(url,init)=>{
+  const path=String(url),body=String(init?.body),id=new Headers(init?.headers).get("X-Noor-Request-Id")??"";
+  if(path.endsWith("/command-receipt")){
+   lookups.push({id,body});
+   const exact=requests.some(row=>row.id===id&&row.body===body&&records.has(row.key));
+   return new Response(null,{status:exact?204:503,headers:exact?{"X-Noor-Receipt-Check":"r386"}:{}});
+  }
+  if(path.endsWith("/command")){
+   const command=JSON.parse(body);
+   assert.equal(command.type,"record-prayer-r331");
+   assert.equal(command.localDate,date);
+   assert.equal(command.expectedRecordedAt,null);
+   requests.push({key:command.key,id,body});
+   records.set(command.key,{key:command.key,mode:command.mode,timing:command.timing,
+     ...(command.lateGroupExcuse?{lateGroupExcuse:command.lateGroupExcuse}:{}),recordedAt:new Date().toISOString()});
+   throw new TypeError("isolated transport lost save ACK");
+  }
+  if(path.endsWith("/session/logout")){logoutOwners.push(owner);return new Response(null,{status:204});}
+  if(path.endsWith("/today"))return ok(snapshot());
+  return ok({current:{temperature_2m:29}});
+ };
+ const mount=async(waitForOutbox=true)=>{
+  await fetchNoorPersonalToday();
+  await act(async()=>root.render(createElement(NoorPersonalApplicationView,{
+   initialResult:{kind:"success",today:snapshot()},initialWorkspace:{kind:"success",workspace:snapshot().workspace}
+  })));
+  if(waitForOutbox)await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"outbox hydrated");
+ };
+ const receiptSelector='[data-testid="r318-prayer-receipt"]';
+ const row=()=>t.container.querySelector<HTMLButtonElement>('[data-prayer-key="fajr"] .np-r331-prayer-record')!;
+ const logout=async()=>{
+  await act(async()=>t.container.querySelector<HTMLButtonElement>('[aria-label="الملف الشخصي"]')!.click());
+  const button=[...t.container.querySelectorAll<HTMLButtonElement>("button")].find(item=>item.textContent?.trim()==="تسجيل الخروج");
+  assert.ok(button);
+  await act(async()=>button.click());
+ };
+ const remount=async(nextOwner:string,waitForOutbox=true)=>{
+  await act(async()=>root.unmount());
+  root=createRoot(t.container);
+  owner=nextOwner;
+  await mount(waitForOutbox);
+ };
+ const subtle=crypto.subtle;
+ const decrypt=subtle.decrypt.bind(subtle);
+ const hydrationGate=Promise.withResolvers<void>();
+ let decryptStarted=false;
+ try{
+  await mount();
+  assert.equal(row().disabled,false,row().outerHTML);
+  await act(async()=>row().click());
+  const save=[...document.querySelectorAll<HTMLButtonElement>(".np-prayer-record-dialog button")].find(item=>item.textContent?.trim()==="حفظ الأداء");
+  assert.ok(save);
+  await act(async()=>save.click());
+  await waitForCondition(()=>requests.length===1&&row().getAttribute("aria-busy")==="false","lost ACK retained");
+  const [original]=await listNoorDurableOutboxEntries("user");
+  assert.ok(original);
+  assert.equal(original.body,requests[0]!.body);
+  assert.equal(original.requestId,requests[0]!.id);
+  // A different owner can revoke their session while the first owner's entry remains.
+  await remount("other-user");
+  assert.equal(t.container.querySelector(receiptSelector),null);
+  await logout();
+  assert.deepEqual(logoutOwners,["other-user"]);
+  assert.deepEqual(await listNoorDurableOutboxEntries("user"),[original]);
+
+  const pausedDecrypt=context.mock.method(subtle,"decrypt",async(...args:Parameters<SubtleCrypto["decrypt"]>)=>{
+   decryptStarted=true;
+   await hydrationGate.promise;
+   return decrypt(...args);
+  });
+  await remount("user",false);
+  await waitForCondition(()=>decryptStarted,"owner's encrypted entry is being hydrated");
+  assert.equal(t.container.querySelector(receiptSelector),null);
+  await logout();
+  assert.deepEqual(logoutOwners,["other-user"],"logout must wait for hydration even when memory is empty");
+  assert.match(t.container.textContent??"",/لم تكتمل قراءة سجل الحفظ المحلي المشفر/);
+  await act(async()=>hydrationGate.resolve());
+  pausedDecrypt.mock.restore();
+  await waitForCondition(()=>!!t.container.querySelector(receiptSelector),"owner's prayer receipt hydrated");
+  await act(async()=>t.container.querySelector<HTMLButtonElement>('[data-testid="r324-nav-home"]')!.click());
+  assert.equal(row().getAttribute("aria-checked"),"true");
+  await logout();
+  assert.deepEqual(logoutOwners,["other-user"],"logout must wait for the current owner's receipt");
+  assert.match(t.container.textContent??"",/توجد تغييرات قيد الحفظ/);
+  assert.deepEqual(await listNoorDurableOutboxEntries("user"),[original]);
+  await act(async()=>t.container.querySelector<HTMLButtonElement>('[data-testid="r324-nav-home"]')!.click());
+  await act(async()=>t.container.querySelector<HTMLButtonElement>(receiptSelector+" button")!.click());
+  await waitForCondition(()=>!t.container.querySelector(receiptSelector),"original receipt settled");
+  const remaining=await listNoorDurableOutboxEntries("user");
+  assert.deepEqual(lookups,[{id:original.requestId,body:original.body}]);
+  assert.equal(requests.length,1);
+  assert.equal(records.size,1);
+  assert.deepEqual(remaining,[]);
+  await logout();
+  assert.deepEqual(logoutOwners,["other-user","user"],"one logout is allowed after confirmed settlement");
+ }finally{
+  hydrationGate.resolve();
+  await act(async()=>root.unmount());
+  t.restore();
+  t.dom.window.close();
+ }
 });
 
 test("N2 uncertain direct location command retries original receipt and warns before leaving",async()=>{
