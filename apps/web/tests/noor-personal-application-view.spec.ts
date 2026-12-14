@@ -1004,13 +1004,14 @@ test("N7 mounted retry on online keeps Personal and coalesces focus",async()=>{
 test("N7 persistent 503 caps repeated online and focus at four reads across cycles",{timeout:26000},async()=>{
  const t=installDom(),root=createRoot(t.container);
  let reads=0,writes=0,receipts=0,recovered=false,linkOnline=true;
+ let failureStatus=503;
  Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>"visible"});
  Object.defineProperty(navigator,"onLine",{configurable:true,get:()=>linkOnline});
  const body={...today.today,workspace:workspace.workspace};
  const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status,headers:{"content-type":"application/json","X-Noor-Atomic-Save":"r386"}});
  globalThis.fetch=async(url)=>{
   const path=String(url);
-  if(path==="/api/noor/personal/today"){reads++;return reads===1||recovered?json(body):json({},503);}
+  if(path==="/api/noor/personal/today"){reads++;return reads===1||recovered?json(body):json({},failureStatus);}
   if(path==="/api/noor/personal/command-receipt"){receipts++;return json({},503);}
   if(path==="/api/noor/personal/command"){writes++;return json({},503);}
   return json({current:{temperature_2m:29}});
@@ -1041,6 +1042,13 @@ test("N7 persistent 503 caps repeated online and focus at four reads across cycl
   assert.equal(receipts,0,"there are no receipt lookups without a due receipt");
   assert.ok(t.container.querySelector('[data-testid="today-summary"]'),"a transient failure must not clear protected content");
   assert.equal(t.container.querySelector('[data-testid="n7-access-blocked"]'),null);
+  const warning=()=>t.container.querySelector<HTMLButtonElement>('.np-reconnect-notice-r296 button');
+  assert.ok(warning(),"exhausted retryable reads expose the warning");
+  failureStatus=400;
+  await act(async()=>warning()!.click());
+  await waitForCondition(()=>reads===6&&!!warning()&&!warning()!.disabled,"terminal reconnect must leave the warning actionable");
+  // Cross the online-event debounce before the next network transition.
+  await new Promise(resolve=>setTimeout(resolve,1050));
   // A genuine network offline->online transition begins a new bounded episode.
   linkOnline=false;
   await act(async()=>t.dom.window.dispatchEvent(new t.dom.window.Event("offline")));
@@ -1049,7 +1057,7 @@ test("N7 persistent 503 caps repeated online and focus at four reads across cycl
    t.dom.window.dispatchEvent(new t.dom.window.Event("online"));
    t.dom.window.dispatchEvent(new t.dom.window.Event("focus"));
   });
-  await waitForCondition(()=>reads===6,"a genuine reconnection may retry after outage exhaustion",2000);
+  await waitForCondition(()=>reads===7,"a genuine reconnection may retry after outage exhaustion",2000);
   await act(async()=>{});
   assert.equal(writes,0);
   assert.equal(receipts,0);
