@@ -4379,8 +4379,15 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace, o
     return candidate!==null&&isUnattachedReceipt(candidate);
   });
   const signOut=async()=>{
-    if(logoutPending)return;
-    if(completionAccepting.current||busy||commandInFlight.current||durableWriteInFlight.current||receiptInspectingRef.current||fastQueue.current.length||orderQueue.current.length||failedChangesRef.current.length||directReceiptRef.current){
+    if(logoutPending||logoutInFlight.current)return;
+    const owner=ownerRef.current;
+    if(owner&&!durableReady()){
+      setActionError("لم تكتمل قراءة سجل الحفظ المحلي المشفر. أعد المحاولة بعد اكتمال القراءة.");
+      return;
+    }
+    const unresolvedPrayer=!!owner&&durableEntriesRef.current.some(entry=>
+      entry.ownerId===owner&&prayerFromOutbox(entry));
+    if(unresolvedPrayer||completionAccepting.current||busy||commandInFlight.current||durableWriteInFlight.current||receiptInspectingRef.current||fastQueue.current.length||orderQueue.current.length||failedChangesRef.current.length||directReceiptRef.current){
       setActionError("توجد تغييرات قيد الحفظ. أكمل حفظها قبل تسجيل الخروج.");
       return;
     }

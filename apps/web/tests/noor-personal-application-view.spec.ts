@@ -1414,6 +1414,129 @@ test("R318 five queued prayers persist, with a lost ACK verified after remount w
  }finally{release();await act(async()=>root.unmount());t.restore();t.dom.window.close();}
 });
 
+test("R318 logout waits for hydration and the current owner’s remounted prayer receipt",async(context)=>{
+ const t=installDom({indexedDB:true});
+ let root=createRoot(t.container);
+ Object.defineProperty(document,"visibilityState",{configurable:true,get:()=>"visible"});
+ const logoutOwners:string[]=[];
+ let owner="user";
+ const keys=["fajr","dhuhr","asr","maghrib","isha"] as const;
+ const date=new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Riyadh",year:"numeric",month:"2-digit",day:"2-digit"}).format(Date.now());
+ const times=Object.fromEntries(keys.map((key,i)=>[key,new Date(Date.now()-(5-i)*60000).toISOString()]));
+ const initialResult={...today,today:{...today.today,nextPrayer:null,personalDay:{...today.today.personalDay,boundary:{...today.today.personalDay.boundary,localDate:date}},islamicContext:{...today.today.islamicContext,prayerTimes:{...today.today.islamicContext.prayerTimes,...times,sunrise:new Date(Date.now()-270000).toISOString(),nextFajr:new Date(Date.now()+12*3600000).toISOString()}}}};
+ const records=new Map<string,Record<string,unknown>>();
+ const requests:{key:string;id:string;body:string}[]=[];
+ const lookups:{id:string;body:string}[]=[];
+ const headers={"content-type":"application/json","X-Noor-Atomic-Save":"r386"};
+ const snapshot=()=>({
+  ...initialResult.today,
+  personalDay:{...initialResult.today.personalDay,userId:owner},
+  workspace:{...workspace.workspace,prayerHistoryR331:owner==="user"?[{date,records:[...records.values()]}]:[]}
+ });
+ const ok=(value:unknown)=>new Response(JSON.stringify(value),{status:200,headers});
+ globalThis.fetch=async(url,init)=>{
+  const path=String(url),body=String(init?.body),id=new Headers(init?.headers).get("X-Noor-Request-Id")??"";
+  if(path.endsWith("/command-receipt")){
+   lookups.push({id,body});
+   const exact=requests.some(row=>row.id===id&&row.body===body&&records.has(row.key));
+   return new Response(null,{status:exact?204:503,headers:exact?{"X-Noor-Receipt-Check":"r386"}:{}});
+  }
+  if(path.endsWith("/command")){
+   const command=JSON.parse(body);
+   assert.equal(command.type,"record-prayer-r331");
+   assert.equal(command.localDate,date);
+   assert.equal(command.expectedRecordedAt,null);
+   requests.push({key:command.key,id,body});
+   records.set(command.key,{key:command.key,mode:command.mode,timing:command.timing,
+     ...(command.lateGroupExcuse?{lateGroupExcuse:command.lateGroupExcuse}:{}),recordedAt:new Date().toISOString()});
+   throw new TypeError("isolated transport lost save ACK");
+  }
+  if(path.endsWith("/session/logout")){logoutOwners.push(owner);return new Response(null,{status:204});}
+  if(path.endsWith("/today"))return ok(snapshot());
+  return ok({current:{temperature_2m:29}});
+ };
+ const mount=async(waitForOutbox=true)=>{
+  await fetchNoorPersonalToday();
+  await act(async()=>root.render(createElement(NoorPersonalApplicationView,{
+   initialResult:{kind:"success",today:snapshot()},initialWorkspace:{kind:"success",workspace:snapshot().workspace}
+  })));
+  if(waitForOutbox)await waitForCondition(()=>!!t.container.querySelector('[data-outbox-readiness="ready"]'),"outbox hydrated");
+ };
+ const receiptSelector='[data-testid="r318-prayer-receipt"]';
+ const row=()=>t.container.querySelector<HTMLButtonElement>('[data-prayer-key="fajr"] .np-r331-prayer-record')!;
+ const logout=async()=>{
+  await act(async()=>t.container.querySelector<HTMLButtonElement>('[aria-label="الملف الشخصي"]')!.click());
+  const button=[...t.container.querySelectorAll<HTMLButtonElement>("button")].find(item=>item.textContent?.trim()==="تسجيل الخروج");
+  assert.ok(button);
+  await act(async()=>button.click());
+ };
+ const remount=async(nextOwner:string,waitForOutbox=true)=>{
+  await act(async()=>root.unmount());
+  root=createRoot(t.container);
+  owner=nextOwner;
+  await mount(waitForOutbox);
+ };
+ const subtle=crypto.subtle;
+ const decrypt=subtle.decrypt.bind(subtle);
+ const hydrationGate=Promise.withResolvers<void>();
+ let decryptStarted=false;
+ try{
+  await mount();
+  assert.equal(row().disabled,false,row().outerHTML);
+  await act(async()=>row().click());
+  const save=[...document.querySelectorAll<HTMLButtonElement>(".np-prayer-record-dialog button")].find(item=>item.textContent?.trim()==="حفظ الأداء");
+  assert.ok(save);
+  await act(async()=>save.click());
+  await waitForCondition(()=>requests.length===1&&row().getAttribute("aria-busy")==="false","lost ACK retained");
+  const [original]=await listNoorDurableOutboxEntries("user");
+  assert.ok(original);
+  assert.equal(original.body,requests[0]!.body);
+  assert.equal(original.requestId,requests[0]!.id);
+  // A different owner can revoke their session while the first owner's entry remains.
+  await remount("other-user");
+  assert.equal(t.container.querySelector(receiptSelector),null);
+  await logout();
+  assert.deepEqual(logoutOwners,["other-user"]);
+  assert.deepEqual(await listNoorDurableOutboxEntries("user"),[original]);
+
+  const pausedDecrypt=context.mock.method(subtle,"decrypt",async(...args:Parameters<SubtleCrypto["decrypt"]>)=>{
+   decryptStarted=true;
+   await hydrationGate.promise;
+   return decrypt(...args);
+  });
+  await remount("user",false);
+  await waitForCondition(()=>decryptStarted,"owner's encrypted entry is being hydrated");
+  assert.equal(t.container.querySelector(receiptSelector),null);
+  await logout();
+  assert.deepEqual(logoutOwners,["other-user"],"logout must wait for hydration even when memory is empty");
+  assert.match(t.container.textContent??"",/لم تكتمل قراءة سجل الحفظ المحلي المشفر/);
+  await act(async()=>hydrationGate.resolve());
+  pausedDecrypt.mock.restore();
+  await waitForCondition(()=>!!t.container.querySelector(receiptSelector),"owner's prayer receipt hydrated");
+  await act(async()=>t.container.querySelector<HTMLButtonElement>('[data-testid="r324-nav-home"]')!.click());
+  assert.equal(row().getAttribute("aria-checked"),"true");
+  await logout();
+  assert.deepEqual(logoutOwners,["other-user"],"logout must wait for the current owner's receipt");
+  assert.match(t.container.textContent??"",/توجد تغييرات قيد الحفظ/);
+  assert.deepEqual(await listNoorDurableOutboxEntries("user"),[original]);
+  await act(async()=>t.container.querySelector<HTMLButtonElement>('[data-testid="r324-nav-home"]')!.click());
+  await act(async()=>t.container.querySelector<HTMLButtonElement>(receiptSelector+" button")!.click());
+  await waitForCondition(()=>!t.container.querySelector(receiptSelector),"original receipt settled");
+  const remaining=await listNoorDurableOutboxEntries("user");
+  assert.deepEqual(lookups,[{id:original.requestId,body:original.body}]);
+  assert.equal(requests.length,1);
+  assert.equal(records.size,1);
+  assert.deepEqual(remaining,[]);
+  await logout();
+  assert.deepEqual(logoutOwners,["other-user","user"],"one logout is allowed after confirmed settlement");
+ }finally{
+  hydrationGate.resolve();
+  await act(async()=>root.unmount());
+  t.restore();
+  t.dom.window.close();
+ }
+});
+
 test("N2 uncertain direct location command retries original receipt and warns before leaving",async()=>{
  const t=installDom(),root=createRoot(t.container),requests:{command:any;id:string|null;resolve:(r:Response)=>void}[]=[];
  const current={...today,today:{...today.today,personalDay:{...today.today.personalDay,boundary:{...today.today.personalDay.boundary,locationRevisionId:"old-rev"}},location:{revisionId:"old-rev",name:"الرياض، السعودية",timeZone:"Asia/Riyadh",latitude:24.71,longitude:46.68}}};
