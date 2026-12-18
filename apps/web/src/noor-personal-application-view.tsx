@@ -3435,7 +3435,7 @@ function prayerFromOutbox(entry:NoorDurableOutboxEntry){
   }catch{return undefined;}
 }
 
-function Dashboard({ view:providedView, workspace, confirmedPrayers, pendingPrayers, busy, actionError, onCommand, onOpenControl, onOpenAccount, onOpenSettings, onOpenReminders, onOpenPrayerWeights, onAddCountdown, onReconnect, reconnecting, connectionWarning, nowMs,pendingIds=[],lockedIds=[],onHistoryCommand,timePreferences,onTimePreferencesChange }: { view: TodayViewModel; onReconnect:()=>void; reconnecting:boolean; connectionWarning:boolean; workspace: WorkspaceViewModel | null; confirmedPrayers:WorkspaceViewModel["prayerHistoryR331"]; pendingPrayers:readonly Readonly<{localDate:string;key:PrayerKeyR331}>[]; busy: boolean; actionError: string | null; onCommand: (command: NoorPersonalCommandInput,beforeSave?:()=>Promise<void>) => Promise<boolean>;  onHistoryCommand: (command:NoorPersonalCommandInput)=>Promise<boolean>; onOpenControl: () => void; onOpenAccount: () => void; onOpenSettings: () => void; onOpenReminders: () => void; onOpenPrayerWeights: () => void; onAddCountdown: () => void; nowMs: number;pendingIds?:readonly string[];lockedIds?:readonly string[];timePreferences:NoorR232Preferences;onTimePreferencesChange:(value:NoorR232Preferences)=>void }): ReactElement {
+function Dashboard({ view:providedView, workspace, confirmedPrayers, pendingPrayers, busy, actionError, onCommand, onOpenControl, onOpenAccount, onOpenSettings, onOpenReminders, onOpenPrayerWeights, onAddCountdown, onReconnect, reconnecting, connectionWarning, boundaryStale, nowMs,pendingIds=[],lockedIds=[],onHistoryCommand,timePreferences,onTimePreferencesChange }: { view: TodayViewModel; onReconnect:()=>void; reconnecting:boolean; connectionWarning:boolean; boundaryStale:boolean; workspace: WorkspaceViewModel | null; confirmedPrayers:WorkspaceViewModel["prayerHistoryR331"]; pendingPrayers:readonly Readonly<{localDate:string;key:PrayerKeyR331}>[]; busy: boolean; actionError: string | null; onCommand: (command: NoorPersonalCommandInput,beforeSave?:()=>Promise<void>) => Promise<boolean>;  onHistoryCommand: (command:NoorPersonalCommandInput)=>Promise<boolean>; onOpenControl: () => void; onOpenAccount: () => void; onOpenSettings: () => void; onOpenReminders: () => void; onOpenPrayerWeights: () => void; onAddCountdown: () => void; nowMs: number;pendingIds?:readonly string[];lockedIds?:readonly string[];timePreferences:NoorR232Preferences;onTimePreferencesChange:(value:NoorR232Preferences)=>void }): ReactElement {
   // Today's execution projection is authoritative for recurrence and the personal-day boundary.
   const definitionsById = new Map((workspace?.definitions ?? []).map(definition => [definition.id, definition] as const));
   // NOOR_INPAGE_HISTORY_R110: the selected date drives the existing day grid.
@@ -4028,7 +4028,7 @@ function Dashboard({ view:providedView, workspace, confirmedPrayers, pendingPray
 
 
     {actionError ? <p className="np-action-error" role="alert">{actionError}</p> : null}
-    {connectionWarning ? <p className="np-reconnect-notice-r296" role="status">تعذر تحديث البيانات. <button type="button" disabled={reconnecting||busy} onClick={onReconnect}>{reconnecting?"جارٍ الاتصال…":"إعادة الاتصال ↻"}</button></p> : null}
+    {connectionWarning||boundaryStale ? <p className="np-reconnect-notice-r296" role="status">{boundaryStale?<span data-testid="boundary-data-stale">قد تكون بيانات اليوم أو مواعيد الصلاة قديمة. </span>:null}{connectionWarning?"تعذر تحديث البيانات. ":null}<button type="button" disabled={reconnecting||busy} onClick={onReconnect}>{reconnecting?"جارٍ الاتصال…":"إعادة الاتصال ↻"}</button></p> : null}
 
     {!historyDate?<NoorReminderRibbonR314 rows={[...(workspace?.statistics.rows??[]).filter(r=>r.date<achievementDate&&!r.recoveryBonus),...todayRows]}
       definitions={workspace?.definitions??[]} todayDate={achievementDate} nowMs={nowMs} timeZone={providedView.timeZone}/>:null}
@@ -4196,6 +4196,17 @@ type SessionHandoff = {
   drafts: Map<string,DefinitionTextDraft>;
 };
 const personalHandoff=createNoorSessionHandoff<SessionHandoff>();
+
+const BOUNDARY_REFRESH_SLOTS=[0,30_000,120_000] as const;
+type BoundaryRefreshEpisode={
+  generation:number;
+  locationRevisionId:string|null;
+  prayerAt:number|null;
+  dayEnd:number|null;
+  civilDay:string|null;
+  startedAt:number|null;
+  nextSlot:number;
+};
 
 export function NoorPersonalApplicationView({ initialResult, initialWorkspace, onInitialSessionExpired }: NoorPersonalApplicationViewProps): ReactElement {
   const [result,setResult] = useState<NoorPersonalTodayResult | null>(initialResult ?? null);
@@ -4435,7 +4446,8 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace, o
   const chooseAppearance = (value: NoorAppearance) => { setAppearance(value); saveAppearance(value); };
 
   const [nowMs,setNowMs] = useState(() => Date.now());
-  const prayerRefreshRef = useRef({lastAttempt:0,pending:false,key:""});
+  const prayerRefreshRef = useRef<{pending:boolean;episode:BoundaryRefreshEpisode|null}>({pending:false,episode:null});
+  const [staleBoundaryEpisode,setStaleBoundaryEpisode]=useState<BoundaryRefreshEpisode|null>(null);
 
   const materializedBeverages=useRef<{view:TodayViewModel;workspace:WorkspaceViewModel}|null>(null);
   const refreshEpoch=useRef(0);
@@ -4948,22 +4960,67 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace, o
     return stringValue(personalDay.boundary.endAt);
   })();
   useEffect(() => {
-    const at=view?.nextPrayer?.at;
-    const prayerDue=!!at&&Number.isFinite(Date.parse(at))&&nowMs>=Date.parse(at);
-    const dayDue=!!dayBoundaryEndAt&&Number.isFinite(Date.parse(dayBoundaryEndAt))&&nowMs>=Date.parse(dayBoundaryEndAt);
-    // R98: legacy Fajr-based days can span civil midnight; refresh at 00:00.
-    const civilDate=view?.timeZone?civilLocalDate(nowMs,view.timeZone):null;
-    // Only genuine persisted day boundaries trigger civil rollover; synthetic
-    // legacy/partial view models without endAt remain backward-compatible.
-    const civilDue=!!dayBoundaryEndAt&&!!civilDate&&!!view?.localDate&&civilDate!==view.localDate;
-    if(!prayerDue&&!dayDue&&!civilDue)return;
+    const owner=ownerRef.current,generation=receiptOwnerGeneration.current;
     const state=prayerRefreshRef.current;
-    if(accessBlocked.current||logoutInFlight.current||resumeRefreshRef.current.pending||state.pending||commandInFlight.current||durableWriteInFlight.current)return;
-    const key=civilDue?`civil:${civilDate}`:dayDue?`day:${dayBoundaryEndAt}`:`prayer:${at}`;
-    if(state.key===key&&nowMs-state.lastAttempt<30_000)return;
-    state.key=key;state.lastAttempt=nowMs;state.pending=true;
-    void refresh().finally(()=>{state.pending=false;if(resumeDeferred.current)resumeKick.current(true);completionKick.current();recoveryWake.current();});
-  }, [nowMs,view?.nextPrayer?.at,dayBoundaryEndAt]);
+    if(state.episode&&state.episode.generation!==generation){
+      state.episode=null;
+      setStaleBoundaryEpisode(null);
+    }
+    if(!owner||!view||!isDurableOwnerCurrent(owner,generation))return;
+    const prayerAt=Date.parse(view.nextPrayer?.at??"");
+    const dayEnd=Date.parse(dayBoundaryEndAt??"");
+    const civilDate=civilLocalDate(nowMs,view.timeZone);
+    const prayerDue=Number.isFinite(prayerAt)&&nowMs>=prayerAt;
+    const dayDue=Number.isFinite(dayEnd)&&nowMs>=dayEnd;
+    // R98: midnight may precede the end of the persisted Personal Day.
+    const civilDue=Number.isFinite(dayEnd)&&!!view.localDate&&civilDate>view.localDate;
+    let episode=state.episode;
+    if(episode){
+      // Only accepted Today fields resolve an obligation. Workspace, an
+      // unrelated revision and the local clock cannot replenish the budget.
+      const locationChanged=!!episode.locationRevisionId&&!!view.locationRevisionId&&episode.locationRevisionId!==view.locationRevisionId;
+      if(locationChanged||(episode.prayerAt!==null&&prayerAt>episode.prayerAt))episode.prayerAt=null;
+      if(locationChanged||(episode.dayEnd!==null&&dayEnd>episode.dayEnd))episode.dayEnd=null;
+      if(locationChanged||(episode.civilDay!==null&&view.localDate&&view.localDate>episode.civilDay))episode.civilDay=null;
+      episode.locationRevisionId=view.locationRevisionId??episode.locationRevisionId;
+      if(prayerDue)episode.prayerAt=Math.max(episode.prayerAt??prayerAt,prayerAt);
+      if(dayDue)episode.dayEnd=Math.max(episode.dayEnd??dayEnd,dayEnd);
+      if(civilDue&&view.localDate)episode.civilDay=episode.civilDay??view.localDate;
+      if(episode.prayerAt===null&&episode.dayEnd===null&&episode.civilDay===null){
+        state.episode=episode=null;
+        setStaleBoundaryEpisode(null);
+      }
+    }else if(prayerDue||dayDue||civilDue){
+      state.episode=episode={generation,locationRevisionId:view.locationRevisionId,prayerAt:prayerDue?prayerAt:null,
+        dayEnd:dayDue?dayEnd:null,civilDay:civilDue?view.localDate:null,startedAt:null,nextSlot:0};
+    }
+    if(!episode||state.pending||
+      navigator.onLine===false||document.visibilityState!=="visible"||resumeRefreshRef.current.pending||
+      receiptInspectingRef.current||commandInFlight.current||durableWriteInFlight.current||completionBarrier.current||syncing)return;
+    const due=(episode.prayerAt!==null&&nowMs>=episode.prayerAt)
+      ||(episode.dayEnd!==null&&nowMs>=episode.dayEnd)
+      ||(episode.civilDay!==null&&civilDate>episode.civilDay);
+    if(!due)return;
+    const offset=BOUNDARY_REFRESH_SLOTS[episode.nextSlot];
+    if(offset===undefined)return;
+    const now=performance.now();
+    if(episode.startedAt===null)episode.startedAt=now;
+    const elapsed=now-episode.startedAt;
+    if(elapsed<offset)return;
+    // Reserve before I/O, skipping slots which elapsed while the lane was busy.
+    while(episode.nextSlot+1<BOUNDARY_REFRESH_SLOTS.length&&elapsed>=BOUNDARY_REFRESH_SLOTS[episode.nextSlot+1]!)episode.nextSlot++;
+    episode.nextSlot++;
+    state.pending=true;
+    const attempt=episode;
+    void refresh().finally(()=>{
+      state.pending=false;
+      if(state.episode===attempt&&attempt.nextSlot===BOUNDARY_REFRESH_SLOTS.length&&isDurableOwnerCurrent(owner,generation)){
+        setStaleBoundaryEpisode(attempt);
+      }
+      if(resumeDeferred.current)resumeKick.current(true);
+      completionKick.current();recoveryWake.current();
+    });
+  }, [nowMs,result,durableOwnerId,receiptInspecting,syncing]);
 
   const runCommand = async (command: NoorPersonalCommandInput, background=false, intent?:R386CommandIntent, onReply?:(reply:NoorPersonalCommandReply)=>void, retryDirect?:DirectReceipt): Promise<boolean> => {
     if(accessBlocked.current||logoutInFlight.current)return false;
@@ -5811,7 +5868,7 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace, o
     const defaultStartDate = civilLocalDate(nowMs, view.timeZone);
     content = controlOpen
       ? <>{actionError ? <p className="np-action-error" role="alert">{actionError}</p> : null}<ControlCenter pendingDefinitionIds={fastChanges.filter(change=>change.definition).map(change=>change.definitionId)} key={controlNavRevision} onSectionChanged={(section)=>setNavSection(section==="settings"||section==="appearance"||section==="location"?"settings":section==="account"?"user":section==="reminders"?"bell":(controlCountdownCreate&&section==="Task")?"plus":"grid")} initialSection={controlInitialSection} initialCountdownCreate={controlCountdownCreate} orderingPending={orderChanges.length>0} appearance={appearance} onAppearance={chooseAppearance} timeZone={view.timeZone} timePreferences={timePreferences} onTimePreferences={chooseTimePreferences} onLocationCommit={commitAccountLocation} executions={[...view.tasks,...view.habits]} busy={busy} defaultStartDate={defaultStartDate} onLogout={()=>{void signOut();}} logoutPending={logoutPending} onReconnect={()=>{void reconnect();}} reconnecting={reconnecting} onCommand={controlCommand} workspace={workspace} /></>
-      : <Dashboard actionError={actionError} confirmedPrayers={baseWorkspace?.prayerHistoryR331??[]} pendingPrayers={fastChanges.flatMap(({command})=>command.type==="record-prayer-r331"?[command]:[])} busy={busy&&!fastChanges.length&&!orderChanges.length} pendingIds={[...optimisticChanges.map(c=>c.executionId),...failedChanges.filter(c=>isFastCompletion(c.command)&&(c.atomicAttempt||c.completionPredecessor?.atomicAttempt)).map(c=>c.executionId)]} lockedIds={fastChanges.filter(c=>c.command.type==="create-definition"||c.command.type==='record-activity'&&(c.command.amount>0||c.command.endReason!==null)||c.command.type==='record-historical-progress'&&c.command.amount>0).map(c=>c.executionId)} nowMs={nowMs} timePreferences={timePreferences} onTimePreferencesChange={chooseTimePreferences} onCommand={fastCommand} onHistoryCommand={fastCommand} onOpenControl={() => {setControlInitialSection("tools");setControlCountdownCreate(false);setControlOpen(true);}} onOpenAccount={()=>{setControlInitialSection("account");setControlCountdownCreate(false);setNavSection("user");setControlNavRevision(r=>r+1);setControlOpen(true);}} onOpenSettings={()=>navigateR324("settings")} onOpenReminders={()=>navigateR324("bell")} onOpenPrayerWeights={()=>{setControlInitialSection("weights");setControlCountdownCreate(false);setControlNavRevision(r=>r+1);setNavSection("grid");setControlOpen(true);}} onAddCountdown={() => {setControlCountdownCreate(true);setControlOpen(true);setControlNavRevision(n=>n+1);setNavSection("plus");}} onReconnect={()=>{void reconnect();}} reconnecting={reconnecting} connectionWarning={connectionWarning} view={view} workspace={workspace} />;
+      : <Dashboard actionError={actionError} confirmedPrayers={baseWorkspace?.prayerHistoryR331??[]} pendingPrayers={fastChanges.flatMap(({command})=>command.type==="record-prayer-r331"?[command]:[])} busy={busy&&!fastChanges.length&&!orderChanges.length} pendingIds={[...optimisticChanges.map(c=>c.executionId),...failedChanges.filter(c=>isFastCompletion(c.command)&&(c.atomicAttempt||c.completionPredecessor?.atomicAttempt)).map(c=>c.executionId)]} lockedIds={fastChanges.filter(c=>c.command.type==="create-definition"||c.command.type==='record-activity'&&(c.command.amount>0||c.command.endReason!==null)||c.command.type==='record-historical-progress'&&c.command.amount>0).map(c=>c.executionId)} nowMs={nowMs} timePreferences={timePreferences} onTimePreferencesChange={chooseTimePreferences} onCommand={fastCommand} onHistoryCommand={fastCommand} onOpenControl={() => {setControlInitialSection("tools");setControlCountdownCreate(false);setControlOpen(true);}} onOpenAccount={()=>{setControlInitialSection("account");setControlCountdownCreate(false);setNavSection("user");setControlNavRevision(r=>r+1);setControlOpen(true);}} onOpenSettings={()=>navigateR324("settings")} onOpenReminders={()=>navigateR324("bell")} onOpenPrayerWeights={()=>{setControlInitialSection("weights");setControlCountdownCreate(false);setControlNavRevision(r=>r+1);setNavSection("grid");setControlOpen(true);}} onAddCountdown={() => {setControlCountdownCreate(true);setControlOpen(true);setControlNavRevision(n=>n+1);setNavSection("plus");}} onReconnect={()=>{void reconnect();}} reconnecting={reconnecting} connectionWarning={connectionWarning} boundaryStale={staleBoundaryEpisode!==null&&staleBoundaryEpisode.generation===receiptOwnerGeneration.current&&!!durableOwnerId} view={view} workspace={workspace} />;
   }
 
   return <DefinitionDrafts.Provider value={durableOwnerId?definitionDrafts.current:null}><style>{PAGE_STYLES+TASK_SESSION_STYLES_R254+`.np-page .np-cc-inline-detail .nts-list-body{max-height:none;overflow-y:visible}
