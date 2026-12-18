@@ -63,7 +63,12 @@ test("R296: recover an asleep server from the current page without navigation or
  assert.match(src,/invalidateNoorPersonalReads\(\);\s*try\{const ok=await refresh\(\)/);
  assert.match(src,/setResult\(previous=>today.kind==="unavailable" && previous\?\.kind==="success"\?previous:today\)/);
  assert.match(src,/commandInFlight\.current\|\|durableWriteInFlight\.current\|\|fastQueue\.current\.length\|\|orderQueue\.current\.length/);
- assert.match(src,/connectionWarning \? <p className="np-reconnect-notice-r296"/);
+ const notice=src.match(/\{connectionWarning\s*\|\|\s*boundaryStale\s*\?\s*(<p className="np-reconnect-notice-r296"[^\n]*<\/p>)\s*:\s*null\}/)?.[1];
+ assert.ok(notice,"connection failure or stale timing data must show the reconnect notice");
+ assert.match(notice,/role="status"/);
+ assert.match(notice,/\{boundaryStale\?<span data-testid="boundary-data-stale">[^<]+<\/span>:null\}/);
+ assert.match(notice,/\{connectionWarning\?"تعذر تحديث البيانات\. ":null\}/);
+ assert.match(notice,/<button type="button" disabled=\{reconnecting\|\|busy\} onClick=\{onReconnect\}>/);
  assert.match(src,/title="نور غير متصل" onRetry=/);
  assert.match(src,/onReconnect=\{\(\)=>\{void reconnect\(\);\}\}/);
  // N7 adds an explicit re-login action after session/access denial; normal recovery must not navigate.

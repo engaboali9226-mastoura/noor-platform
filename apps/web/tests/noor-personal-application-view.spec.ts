@@ -163,6 +163,7 @@ test("prayer habit opens the prayer editor and saves against its own execution",
 
 test("midnight rollover keeps compact task cards and past prayer recording on its own date",async()=>{
  const t=installDom(),root=createRoot(t.container),date="2026-10-24";
+ Object.defineProperty(document,"visibilityState",{get:()=>"visible"});
  const definitions=[workspace.workspace.definitions[0]!,{...workspace.workspace.definitions[1]!,title:"صلاة العصر"}];
  const rows=[
   {date,id:"past-task",definitionId:"d1",kind:"Task",title:"تمرين",status:"Planned",weight:1,amount:0,unit:""},
@@ -499,8 +500,10 @@ test('prayer selection advances exactly at zero, skips sunrise and uses only sup
  assert.equal(liveNextPrayer(times,{name:'Fajr',at:'2026-11-01T01:41:00Z'},Date.parse('2026-10-31T20:00:00Z'))?.at,'2026-11-01T01:41:00Z');assert.equal(liveNextPrayer([{key:'asr',at:'invalid'}],null,Date.now()),null);
  const night=nightCountdownState(times,Date.parse(times[5]!.at),"2026-11-01T01:41:00Z")!;assert.equal(night.enabled,true);assert.equal(remainingPrayerSeconds(night.midnight,Date.parse(night.midnight)),0);assert.ok(remainingPrayerSeconds(night.lastThird,Date.parse(night.midnight))>0);
 });
-test('open dashboard advances despite a failed refresh and retries without flooding on tick or resume',async()=>{
+test('open dashboard advances despite a failed refresh and retries without flooding on tick or resume',async(context)=>{
  const t=installDom(),root=createRoot(t.container);const originalNow=Date.now,originalInterval=t.dom.window.setInterval;let now=Date.parse('2026-10-25T08:37:59Z'),tick:(()=>void)|undefined,reads=0,commands=0;
+ Object.defineProperty(document,"visibilityState",{get:()=>"visible"});
+ const start=now;context.mock.method(performance,"now",()=>now-start);
  Date.now=()=>now;t.dom.window.setInterval=((handler:TimerHandler,delay?:number,...args:unknown[])=>{if(delay===1000){tick=handler as ()=>void;return 99999;}return originalInterval.call(t.dom.window,handler,delay,...args);}) as typeof t.dom.window.setInterval;
  Object.defineProperty(globalThis,'fetch',{configurable:true,writable:true,value:async(url:unknown)=>{if(String(url).endsWith('/today'))reads++;if(String(url).includes('/command'))commands++;return new Response('{}',{status:503});}});
  const data={...today,today:{...today.today,nextPrayer:{name:'Dhuhr',at:'2026-10-25T08:38:00Z',secondsRemaining:1}}};const active=()=>t.container.querySelector('[data-testid="prayer-countdown"]')?.closest('[data-prayer-key]')?.getAttribute('data-prayer-key');
@@ -1651,3 +1654,138 @@ test("R410 queues five distinct habit completions and commits each one in order"
   assert.equal(t.container.querySelector(".np-failed-save"),null);
  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
 });
+
+test("E1 keeps one monotonic timer budget across overlapping boundaries and preserves the stale indication",async(context)=>{
+ const t=installDom({indexedDB:true}),root=createRoot(t.container);
+ const start=Date.parse("2026-10-24T20:59:59Z");
+ let now=start,elapsed=0,visibility="hidden",tick=()=>{},reads=0,fallbacks=0,commands=0;
+ context.mock.method(Date,"now",()=>now);
+ context.mock.method(performance,"now",()=>elapsed);
+ Object.defineProperty(document,"visibilityState",{get:()=>visibility});
+ const timer=t.dom.window.setInterval.bind(t.dom.window);
+ t.dom.window.setInterval=((fn:TimerHandler,delay?:number,...args:unknown[])=>{
+  if(delay===1000){tick=fn as ()=>void;return 1;}
+  return timer(fn,delay,...args);
+ }) as typeof t.dom.window.setInterval;
+ const first={...today.today,personalDay:{...today.today.personalDay,boundary:{
+  ...today.today.personalDay.boundary,endAt:"2026-10-24T21:00:00Z",
+ }},nextPrayer:{name:"Isha",at:"2026-10-24T21:00:00Z",secondsRemaining:1}};
+ const authorized={...workspace.workspace,finance:{...workspace.workspace.finance,userId:"user"}};
+ let answer:unknown={...first,workspace:authorized};
+ const stale=()=>t.container.querySelector('[data-testid="boundary-data-stale"]');
+ globalThis.fetch=async(url)=>{
+  const path=String(url);
+  if(path.endsWith("/today")){reads++;return new Response(JSON.stringify(answer),{headers:{"content-type":"application/json"}});}
+  if(path.endsWith("/workspace"))fallbacks++;
+  if(path.endsWith("/command"))commands++;
+  return new Response(null,{status:503});
+ };
+ const advance=async(wall:number,monotonic:number)=>{now=start+wall;elapsed=monotonic;await act(async()=>tick());};
+ try{
+  await act(async()=>root.render(createElement(NoorPersonalApplicationView,{
+   initialResult:{kind:"success",today:first},initialWorkspace:{kind:"success",workspace:authorized},
+  })));
+  await advance(1_000,1_000);
+  assert.equal(reads,0,"a hidden timer does not spend a slot");
+  visibility="visible";
+  await advance(10_000,10_000);
+  assert.equal(reads,1);
+  await advance(180_000,39_999);
+  assert.equal(reads,1,"wall-clock jump does not advance the retry slots");
+  answer={...first,workspace:undefined,nextPrayer:{name:"Isha",at:"2026-10-24T21:01:00Z"}};
+  await advance(180_001,40_000);
+  assert.equal(reads,2);
+  assert.equal(fallbacks,1);
+  // The incomplete projection omits a still unresolved field. Its absence
+  // is not evidence of advancement and cannot release or reset the budget.
+  answer={...first,nextPrayer:null,workspace:authorized};
+  await advance(181_000,129_999);
+  assert.equal(reads,2);
+  await advance(181_001,130_000);
+  assert.equal(reads,3);
+  assert.ok(stale());
+  await advance(240_000,3_600_000);
+  assert.equal(reads,3);
+  assert.ok(stale());
+  answer={...first,personalDay:{...first.personalDay,id:"next-day",boundary:{
+   ...first.personalDay.boundary,localDate:"2026-10-25",endAt:"2026-10-25T21:00:00Z",
+  }},nextPrayer:{name:"Fajr",at:"2026-10-25T01:40:00Z"},workspace:authorized};
+  await act(async()=>t.container.querySelector<HTMLButtonElement>(".np-reconnect-notice-r296 button")!.click());
+  assert.equal(reads,4);
+  assert.equal(stale(),null);
+  assert.equal(commands,0);
+ }finally{
+  await act(async()=>root.unmount());
+  t.restore();
+  t.dom.window.close();
+ }
+});
+
+for(const scenario of ["new-boundary","revision-only","skip-hidden","offline","reconnect","owner-remount"]){
+ test(`E1 R01 ${scenario}`,async(context)=>{
+  const t=installDom({indexedDB:true});let root=createRoot(t.container);
+  const base=Date.parse("2026-10-24T12:00:00Z");
+  let wall=0,mono=0,online=true,visible=true,reads=0,tick=()=>{};
+  context.mock.method(Date,"now",()=>base+wall);
+  context.mock.method(performance,"now",()=>mono);
+  Object.defineProperty(navigator,"onLine",{get:()=>online});
+  Object.defineProperty(document,"visibilityState",{get:()=>visible?"visible":"hidden"});
+  t.dom.window.setInterval=((fn:()=>void)=>{tick=fn;return 1;}) as typeof t.dom.window.setInterval;
+  const ws={...workspace.workspace,finance:{...workspace.workspace.finance,userId:"user"}};
+  const old={...today.today,nextPrayer:{name:"Asr",at:new Date(base+1000).toISOString()},workspace:ws};
+  let answer=old,hold=false,release:(response:Response)=>void=()=>{};
+  globalThis.fetch=async(url)=>{
+   if(!String(url).endsWith("/today"))return new Response(null,{status:503});
+   reads++;
+   if(hold)return new Promise<Response>(resolve=>{release=resolve;});
+   return new Response(JSON.stringify(answer),{headers:{"content-type":"application/json","X-Noor-Atomic-Save":"r386"}});
+  };
+  const mount=async(snapshot:typeof old)=>act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:{kind:"success",today:snapshot},initialWorkspace:{kind:"success",workspace:snapshot.workspace}})));
+  const pulse=async(ms:number)=>{wall=mono=ms;await act(async()=>tick());};
+  const stale=()=>!!t.container.querySelector('[data-testid="boundary-data-stale"]');
+  const event=async(name:string)=>act(async()=>t.dom.window.dispatchEvent(new t.dom.window.Event(name)));
+  const reconnect=()=>act(async()=>t.container.querySelector<HTMLButtonElement>(".np-reconnect-notice-r296 button")!.click());
+  try{
+   await mount(old);
+   if(scenario==="offline"){
+    online=false;
+    await pulse(1000);await pulse(121000);assert.equal(reads,0);
+    online=true;await pulse(122000);assert.equal(reads,1);
+    await pulse(151999);assert.equal(reads,1);
+    await pulse(152000);assert.equal(reads,2);return;
+   }
+   await pulse(1000);
+   if(scenario==="skip-hidden"){
+    visible=false;await pulse(31000);await pulse(121000);assert.equal(reads,1);
+    visible=true;await pulse(122000);await pulse(250000);
+    assert.equal(reads,2);assert.ok(stale());return;
+   }
+   await pulse(31000);await pulse(121000);assert.equal(reads,3);assert.ok(stale());
+   if(scenario==="revision-only"){
+    answer={...old,personalDay:{...old.personalDay,revision:999}};
+    await reconnect();await pulse(240000);assert.equal(reads,4);assert.ok(stale());return;
+   }
+   if(scenario==="owner-remount"){
+    hold=true;await reconnect();
+    await act(async()=>root.unmount());root=createRoot(t.container);hold=false;
+    answer={...old,personalDay:{...old.personalDay,userId:"other"},workspace:{...ws,finance:{...ws.finance,userId:"other"}}};
+    await mount(answer);assert.ok(!stale());await pulse(122000);assert.equal(reads,5);
+    await act(async()=>release(new Response(null,{status:403})));
+    assert.ok(!t.container.querySelector('[data-testid="n7-access-blocked"]'));
+    assert.ok(!stale());return;
+   }
+   if(scenario==="reconnect"){
+    await event("online");assert.ok(stale());
+    const before=reads;
+    online=false;await event("offline");online=true;await pulse(123000);
+    answer={...old,nextPrayer:{name:"Maghrib",at:new Date(base+600000).toISOString()}};
+    await event("online");assert.equal(reads,before+1);assert.ok(!stale());return;
+   }
+   answer={...old,nextPrayer:{name:"Maghrib",at:new Date(base+122000).toISOString()}};
+   await pulse(130000);await reconnect();
+   assert.equal(reads,5,"authorized read and newly due boundary get separate starts");
+   assert.ok(!stale());await pulse(160000);await pulse(250000);
+   assert.equal(reads,7);assert.ok(stale());
+  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
+ });
+}
