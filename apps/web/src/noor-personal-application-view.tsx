@@ -4983,13 +4983,15 @@ export function NoorPersonalApplicationView({ initialResult, initialWorkspace, o
       if(locationChanged||(episode.dayEnd!==null&&dayEnd>episode.dayEnd))episode.dayEnd=null;
       if(locationChanged||(episode.civilDay!==null&&view.localDate&&view.localDate>episode.civilDay))episode.civilDay=null;
       episode.locationRevisionId=view.locationRevisionId??episode.locationRevisionId;
-      if(prayerDue)episode.prayerAt=Math.max(episode.prayerAt??prayerAt,prayerAt);
-      if(dayDue)episode.dayEnd=Math.max(episode.dayEnd??dayEnd,dayEnd);
-      if(civilDue&&view.localDate)episode.civilDay=episode.civilDay??view.localDate;
       if(episode.prayerAt===null&&episode.dayEnd===null&&episode.civilDay===null){
         state.episode=episode=null;
         setStaleBoundaryEpisode(null);
       }
+    }
+    if(episode){
+      if(prayerDue)episode.prayerAt=Math.max(episode.prayerAt??prayerAt,prayerAt);
+      if(dayDue)episode.dayEnd=Math.max(episode.dayEnd??dayEnd,dayEnd);
+      if(civilDue&&view.localDate)episode.civilDay=episode.civilDay??view.localDate;
     }else if(prayerDue||dayDue||civilDue){
       state.episode=episode={generation,locationRevisionId:view.locationRevisionId,prayerAt:prayerDue?prayerAt:null,
         dayEnd:dayDue?dayEnd:null,civilDay:civilDue?view.localDate:null,startedAt:null,nextSlot:0};

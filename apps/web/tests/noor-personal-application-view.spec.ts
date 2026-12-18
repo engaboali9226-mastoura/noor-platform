@@ -1720,3 +1720,72 @@ test("E1 keeps one monotonic timer budget across overlapping boundaries and pres
   t.dom.window.close();
  }
 });
+
+for(const scenario of ["new-boundary","revision-only","skip-hidden","offline","reconnect","owner-remount"]){
+ test(`E1 R01 ${scenario}`,async(context)=>{
+  const t=installDom({indexedDB:true});let root=createRoot(t.container);
+  const base=Date.parse("2026-10-24T12:00:00Z");
+  let wall=0,mono=0,online=true,visible=true,reads=0,tick=()=>{};
+  context.mock.method(Date,"now",()=>base+wall);
+  context.mock.method(performance,"now",()=>mono);
+  Object.defineProperty(navigator,"onLine",{get:()=>online});
+  Object.defineProperty(document,"visibilityState",{get:()=>visible?"visible":"hidden"});
+  t.dom.window.setInterval=((fn:()=>void)=>{tick=fn;return 1;}) as typeof t.dom.window.setInterval;
+  const ws={...workspace.workspace,finance:{...workspace.workspace.finance,userId:"user"}};
+  const old={...today.today,nextPrayer:{name:"Asr",at:new Date(base+1000).toISOString()},workspace:ws};
+  let answer=old,hold=false,release:(response:Response)=>void=()=>{};
+  globalThis.fetch=async(url)=>{
+   if(!String(url).endsWith("/today"))return new Response(null,{status:503});
+   reads++;
+   if(hold)return new Promise<Response>(resolve=>{release=resolve;});
+   return new Response(JSON.stringify(answer),{headers:{"content-type":"application/json","X-Noor-Atomic-Save":"r386"}});
+  };
+  const mount=async(snapshot:typeof old)=>act(async()=>root.render(createElement(NoorPersonalApplicationView,{initialResult:{kind:"success",today:snapshot},initialWorkspace:{kind:"success",workspace:snapshot.workspace}})));
+  const pulse=async(ms:number)=>{wall=mono=ms;await act(async()=>tick());};
+  const stale=()=>!!t.container.querySelector('[data-testid="boundary-data-stale"]');
+  const event=async(name:string)=>act(async()=>t.dom.window.dispatchEvent(new t.dom.window.Event(name)));
+  const reconnect=()=>act(async()=>t.container.querySelector<HTMLButtonElement>(".np-reconnect-notice-r296 button")!.click());
+  try{
+   await mount(old);
+   if(scenario==="offline"){
+    online=false;
+    await pulse(1000);await pulse(121000);assert.equal(reads,0);
+    online=true;await pulse(122000);assert.equal(reads,1);
+    await pulse(151999);assert.equal(reads,1);
+    await pulse(152000);assert.equal(reads,2);return;
+   }
+   await pulse(1000);
+   if(scenario==="skip-hidden"){
+    visible=false;await pulse(31000);await pulse(121000);assert.equal(reads,1);
+    visible=true;await pulse(122000);await pulse(250000);
+    assert.equal(reads,2);assert.ok(stale());return;
+   }
+   await pulse(31000);await pulse(121000);assert.equal(reads,3);assert.ok(stale());
+   if(scenario==="revision-only"){
+    answer={...old,personalDay:{...old.personalDay,revision:999}};
+    await reconnect();await pulse(240000);assert.equal(reads,4);assert.ok(stale());return;
+   }
+   if(scenario==="owner-remount"){
+    hold=true;await reconnect();
+    await act(async()=>root.unmount());root=createRoot(t.container);hold=false;
+    answer={...old,personalDay:{...old.personalDay,userId:"other"},workspace:{...ws,finance:{...ws.finance,userId:"other"}}};
+    await mount(answer);assert.ok(!stale());await pulse(122000);assert.equal(reads,5);
+    await act(async()=>release(new Response(null,{status:403})));
+    assert.ok(!t.container.querySelector('[data-testid="n7-access-blocked"]'));
+    assert.ok(!stale());return;
+   }
+   if(scenario==="reconnect"){
+    await event("online");assert.ok(stale());
+    const before=reads;
+    online=false;await event("offline");online=true;await pulse(123000);
+    answer={...old,nextPrayer:{name:"Maghrib",at:new Date(base+600000).toISOString()}};
+    await event("online");assert.equal(reads,before+1);assert.ok(!stale());return;
+   }
+   answer={...old,nextPrayer:{name:"Maghrib",at:new Date(base+122000).toISOString()}};
+   await pulse(130000);await reconnect();
+   assert.equal(reads,5,"authorized read and newly due boundary get separate starts");
+   assert.ok(!stale());await pulse(160000);await pulse(250000);
+   assert.equal(reads,7);assert.ok(stale());
+  }finally{await act(async()=>root.unmount());t.restore();t.dom.window.close();}
+ });
+}
