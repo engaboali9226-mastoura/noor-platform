@@ -1,0 +1,25 @@
+name: NOOR G1 dedicated cloud isolate (one shot)
+on:
+  push:
+    branches:
+      - 'pub/*'
+permissions:
+  contents: read
+  issues: read
+concurrency:
+  group: noor-g1-cloud-7917525060ab
+  cancel-in-progress: false
+jobs:
+  isolate:
+    if: github.repository == 'engaboali9226-mastoura/noor-platform' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Run exact synthetic G1 materials with independent acceptance gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .noor-g1-cloud/run-cloud.sh
