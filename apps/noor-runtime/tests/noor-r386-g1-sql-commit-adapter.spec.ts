@@ -226,3 +226,61 @@ test("G1 trusted SQL reader reads the ORIGINAL NOOR foundation, never the synthe
  }),/R386_G1_INVALID_OPERATIONAL_LOAD_INPUT/);
  assert.equal(invalid.calls.length,0);
 });
+
+test("E2 validates proof and response, and waits for a guarded transaction to commit", async () => {
+  const snapshot = { existed: true, revision: 7, state: { value: ["ع", null] } };
+  const version = "pg17-jsonb-text-utf8-sha256-v1";
+  const sha = "a".repeat(64);
+  const calls: Array<{ sql: string; params?: unknown[] }> = [];
+  let confirmation: Record<string, unknown> = { matched: true, loaded: null };
+  let failCommit = false;
+  const client: G1PostgresClient = {
+    async query<Row extends Record<string, unknown>>(sql: string, params?: unknown[]) {
+      calls.push({ sql, params });
+      let rows: Record<string, unknown>[] = [];
+      if (sql.includes("FROM pg_catalog.pg_roles")) {
+        rows = [{ role_name: "noor_r386_g1_writer", is_superuser: false, bypass_rls: false }];
+      } else if (sql.includes("SELECT matched,")) {
+        rows = [confirmation];
+      } else if (sql.includes("AS proof_version")) {
+        rows = [{ loaded: snapshot, state_sha256: sha, proof_version: version }];
+      } else if (sql === "COMMIT" && failCommit) {
+        throw Error("synthetic disconnect");
+      }
+      return { rows: rows as Row[] };
+    },
+    release() {},
+  };
+  const adapter = createNoorR386G1SqlCommitAdapter({
+    expectedSqlRole: "noor_r386_g1_writer",
+    pool: { async connect() { return client; } },
+  });
+  const result = await adapter.loadToday(fixture);
+  assert.deepEqual(result, { snapshot, proof: { existed: true, revision: 7, stateSha256: sha, version } });
+  assert.deepEqual(await adapter.confirmToday(fixture, result.proof), { matched: true });
+  assert.deepEqual(calls[6]?.params, [
+    fixture.trustedNoorSessionId, fixture.serverResolvedOwnerId, true, 7, sha, version,
+  ]);
+  for (const query of [calls[2]?.sql, calls[6]?.sql]) {
+    assert.ok(query);
+    assert.equal(query.match(/g1_authorized_load\(/gu)?.length, 1);
+    assert.doesNotMatch(query, /\b(?:WITH|MATERIALIZED)\b/u);
+  }
+  assert.equal(calls.filter(call => call.sql === "BEGIN").length, 2);
+  assert.equal(calls.filter(call => call.sql === "COMMIT").length, 2);
+
+  confirmation = { matched: false, loaded: snapshot };
+  assert.deepEqual(await adapter.confirmToday(fixture, result.proof), { matched: false, snapshot });
+  for (const bad of [{ matched: true, loaded: snapshot }, { matched: false, loaded: null }, { matched: null, loaded: null }]) {
+    confirmation = bad;
+    await assert.rejects(adapter.confirmToday(fixture, result.proof), /COMMIT_UNAVAILABLE/);
+    assert.equal(calls.at(-1)?.sql, "ROLLBACK");
+  }
+  const count = calls.length;
+  await assert.rejects(adapter.confirmToday(fixture, { ...result.proof, version: "unknown" }), /INVALID_TODAY_PROOF/);
+  assert.equal(calls.length, count);
+  confirmation = { matched: true, loaded: null };
+  failCommit = true;
+  await assert.rejects(adapter.confirmToday(fixture, result.proof), /COMMIT_UNAVAILABLE/);
+  assert.equal(calls.at(-1)?.sql, "ROLLBACK");
+});

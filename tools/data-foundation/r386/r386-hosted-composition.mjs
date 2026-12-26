@@ -25,9 +25,12 @@ function connection(raw,local){
  else if(!(/^(db\.[a-z0-9]+\.supabase\.co|[a-z0-9-]+\.pooler\.supabase\.com)$/u.test(u.hostname))||u.port==="6543")fail();
  return new Pool({connectionString:u.href,max:2,connectionTimeoutMillis:10000,...(local?{}:{ssl:{rejectUnauthorized:true}})});
 }
-export async function createR386HostedComposition(env=process.env,{local=false}={}){
+export async function createR386HostedComposition(env=process.env,{local=false,todayProof=false}={}){
  if(env.NOOR_R386_RUNTIME===undefined||env.NOOR_R386_RUNTIME==="disabled")return undefined;
- if(env.NOOR_R386_RUNTIME!=="enabled")fail();
+ if(env.NOOR_R386_RUNTIME!=="enabled"||(todayProof&&!local))fail();
+ const todayProofSetting=env.NOOR_R386_TODAY_PROOF;
+ if(todayProofSetting!==undefined&&todayProofSetting!=="enabled"&&todayProofSetting!=="disabled")fail();
+ const useTodayProof=todayProofSetting==="enabled"||(todayProofSetting===undefined&&todayProof);
  const {keys,activeKeyId}=keyring(env);
  let writer,scheduler,meter;
  const close=async()=>{try{await Promise.allSettled([writer?.end(),scheduler?.end()])}finally{try{meter?.close()}catch{/* measurement is fail-open */}}};
@@ -51,7 +54,7 @@ export async function createR386HostedComposition(env=process.env,{local=false}=
   }
   try{meter=createMeter({emit:event=>console.log(JSON.stringify(event))})}catch{/* measurement is fail-open */}
   const adapter=createNoorR386G1SqlCommitAdapter({pool:writer,expectedSqlRole:"noor_r386_g1_writer",meter});
-  const atomic=createR386RuntimeSaveCandidate({database:null,keys,activeKeyId,clock:{now:()=>new Date().toISOString()},sqlCommit:adapter});
+  const atomic=createR386RuntimeSaveCandidate({database:null,keys,activeKeyId,clock:{now:()=>new Date().toISOString()},sqlCommit:adapter,todayProof:useTodayProof});
   const scheduled=createR386ScheduledSaveCandidate({pool:scheduler,keys,activeKeyId,meter});
   return {close,options:Object.freeze({captureOriginatingAuthSessionId:true,...(local?{}:{hostedR386:true}),
    atomicSaveCandidate:Object.freeze({...atomic,async useForOwner({trustedNoorSessionId,ownerId}){

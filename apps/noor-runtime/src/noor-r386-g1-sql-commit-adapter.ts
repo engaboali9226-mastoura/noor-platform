@@ -43,6 +43,96 @@ interface G1OperationalOwner {
   readonly serverResolvedOwnerId: string;
 }
 
+type StateSnapshot = Readonly<{ existed: boolean; revision: number; state: Record<string, unknown> }>;
+type TodayProof = Readonly<{ existed: boolean; revision: number; stateSha256: string; version: string }>;
+type TodayConfirmation = Readonly<{ matched: true } | { matched: false; snapshot: StateSnapshot }>;
+
+const todayProofVersion = "pg17-jsonb-text-utf8-sha256-v1";
+const todayLoadSql = `SELECT loaded,
+       CASE WHEN shape_ok THEN pg_catalog.encode(
+         pg_catalog.sha256(pg_catalog.convert_to(state::text, 'UTF8')), 'hex'
+       ) END AS state_sha256,
+       'pg17-jsonb-text-utf8-sha256-v1'::text AS proof_version
+FROM (
+  SELECT loaded, existed, revision, state,
+         CASE
+           WHEN pg_catalog.jsonb_typeof(loaded) = 'object'
+            AND pg_catalog.jsonb_typeof(existed) = 'boolean'
+            AND pg_catalog.jsonb_typeof(revision) = 'number'
+            AND pg_catalog.jsonb_typeof(state) = 'object'
+           THEN revision::numeric BETWEEN 0 AND 9007199254740991
+            AND revision::numeric = pg_catalog.trunc(revision::numeric)
+            AND (existed = 'true'::jsonb OR revision = '0'::jsonb)
+           ELSE false
+         END AS shape_ok
+  FROM (
+    SELECT loaded,
+           loaded -> 'existed' AS existed,
+           loaded -> 'revision' AS revision,
+           loaded -> 'state' AS state
+    FROM (
+      SELECT noor_r386_candidate.g1_authorized_load($1::text, $2::text) AS loaded
+      OFFSET 0
+    ) AS authorized
+  ) AS fields
+) AS checked;`;
+const todayConfirmSql = `SELECT matched, CASE WHEN matched THEN NULL::jsonb ELSE loaded END AS loaded
+FROM (
+  SELECT loaded, COALESCE(
+    $6::text = 'pg17-jsonb-text-utf8-sha256-v1'
+    AND existed = pg_catalog.to_jsonb($3::boolean)
+    AND revision = pg_catalog.to_jsonb($4::bigint)
+    AND (CASE WHEN shape_ok THEN pg_catalog.encode(
+      pg_catalog.sha256(pg_catalog.convert_to(state::text, 'UTF8')), 'hex'
+    ) END) COLLATE pg_catalog."C" = $5::text COLLATE pg_catalog."C",
+    false
+  ) AS matched
+  FROM (
+    SELECT loaded, existed, revision, state,
+           CASE
+             WHEN pg_catalog.jsonb_typeof(loaded) = 'object'
+              AND pg_catalog.jsonb_typeof(existed) = 'boolean'
+              AND pg_catalog.jsonb_typeof(revision) = 'number'
+              AND pg_catalog.jsonb_typeof(state) = 'object'
+             THEN revision::numeric BETWEEN 0 AND 9007199254740991
+              AND revision::numeric = pg_catalog.trunc(revision::numeric)
+              AND (existed = 'true'::jsonb OR revision = '0'::jsonb)
+             ELSE false
+           END AS shape_ok
+    FROM (
+      SELECT loaded,
+             loaded -> 'existed' AS existed,
+             loaded -> 'revision' AS revision,
+             loaded -> 'state' AS state
+      FROM (
+        SELECT noor_r386_candidate.g1_authorized_load($1::text, $2::text) AS loaded
+        OFFSET 0
+      ) AS authorized
+    ) AS fields
+  ) AS checked
+  OFFSET 0
+) AS decision;`;
+
+function snapshotFromLoad(value: unknown): StateSnapshot {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("R386_G1_INVALID_LOAD_RESULT");
+  }
+  const { existed, revision, state } = value as StateSnapshot;
+  if (typeof existed !== "boolean" || !Number.isSafeInteger(revision)
+    || revision < 0 || (!existed && revision !== 0)
+    || state === null || typeof state !== "object" || Array.isArray(state)) {
+    throw new Error("R386_G1_INVALID_LOAD_RESULT");
+  }
+  return { existed, revision, state };
+}
+
+function validTodayProof(proof: TodayProof): boolean {
+  return typeof proof.existed === "boolean" && Number.isSafeInteger(proof.revision)
+    && proof.revision >= 0 && (proof.existed || proof.revision === 0)
+    && typeof proof.stateSha256 === "string" && /^[0-9a-f]{64}$/u.test(proof.stateSha256)
+    && proof.version === todayProofVersion;
+}
+
 interface G1OperationalSave extends G1OperationalOwner {
   readonly expectedExists: boolean;
   readonly expectedRevision: number;
@@ -97,6 +187,8 @@ export function createNoorR386G1SqlCommitAdapter(
   commit(value: G1ReceiptCommitInput): Promise<G1ReceiptCommitResult>;
   lookup(value: Readonly<{ trustedNoorSessionId: string; serverResolvedOwnerId: string; requestId: string }>): Promise<unknown | null>;
   load(value: Readonly<{ trustedNoorSessionId: string; serverResolvedOwnerId: string }>): Promise<Readonly<{ existed: boolean; revision: number; state: Record<string, unknown> }>>;
+  loadToday(value: G1OperationalOwner): Promise<Readonly<{ snapshot: StateSnapshot; proof: TodayProof }>>;
+  confirmToday(value: G1OperationalOwner, proof: TodayProof): Promise<TodayConfirmation>;
   // Original NOOR foundation. These methods are only wired in the disposable G1 fixture.
   loadOperational(value: G1OperationalOwner): Promise<Readonly<{ existed: boolean; revision: number; state: Record<string, unknown> | null }>>;
   saveOperational(value: G1OperationalSave): Promise<boolean>;
@@ -235,20 +327,39 @@ export function createNoorR386G1SqlCommitAdapter(
           "SELECT noor_r386_candidate.g1_authorized_load($1,$2) AS loaded",
           [value.trustedNoorSessionId, value.serverResolvedOwnerId],
         );
-        const loaded = response.rows[0]?.loaded;
-        if (response.rows.length !== 1 || loaded === null
-          || typeof loaded !== "object" || Array.isArray(loaded)) {
-          throw new Error("R386_G1_INVALID_LOAD_RESULT");
-        }
-        const state = (loaded as { state?: unknown }).state;
-        const existed = (loaded as { existed?: unknown }).existed;
-        const revision = (loaded as { revision?: unknown }).revision;
-        if (typeof existed !== "boolean" || !Number.isSafeInteger(revision)
-          || (revision as number) < 0 || (!existed && revision !== 0)
-          || state === null || typeof state !== "object" || Array.isArray(state)) {
-          throw new Error("R386_G1_INVALID_LOAD_RESULT");
-        }
-        return { existed, revision: revision as number, state: state as Record<string, unknown> };
+        if (response.rows.length !== 1) throw new Error("R386_G1_INVALID_LOAD_RESULT");
+        return snapshotFromLoad(response.rows[0]?.loaded);
+      });
+    },
+    async loadToday(value: G1OperationalOwner) {
+      if (!validOperationalOwner(value)) throw new Error("R386_G1_INVALID_LOAD_INPUT");
+      return guarded(value.trustedNoorSessionId, value.serverResolvedOwnerId, "interactive_load", () => "ok", async query => {
+        const result = await query<{ loaded: unknown; state_sha256: string; proof_version: string }>(
+          todayLoadSql, [value.trustedNoorSessionId, value.serverResolvedOwnerId],
+        );
+        const row = result.rows[0];
+        if (result.rows.length !== 1 || !row) throw new Error("R386_G1_INVALID_LOAD_RESULT");
+        const snapshot = snapshotFromLoad(row.loaded);
+        const proof = { existed: snapshot.existed, revision: snapshot.revision,
+          stateSha256: row.state_sha256, version: row.proof_version };
+        if (!validTodayProof(proof)) throw new Error("R386_G1_INVALID_TODAY_PROOF");
+        return { snapshot, proof };
+      });
+    },
+    async confirmToday(value: G1OperationalOwner, proof: TodayProof) {
+      if (!validOperationalOwner(value) || !validTodayProof(proof)) {
+        throw new Error("R386_G1_INVALID_TODAY_PROOF");
+      }
+      return guarded(value.trustedNoorSessionId, value.serverResolvedOwnerId, "interactive_load", () => "ok", async query => {
+        const result = await query<{ matched: boolean; loaded: unknown }>(
+          todayConfirmSql, [value.trustedNoorSessionId, value.serverResolvedOwnerId,
+            proof.existed, proof.revision, proof.stateSha256, proof.version],
+        );
+        const row = result.rows[0];
+        if (result.rows.length !== 1 || !row) throw new Error("R386_G1_INVALID_TODAY_CONFIRMATION");
+        if (row.matched === true && row.loaded === null) return { matched: true } as const;
+        if (row.matched === false) return { matched: false, snapshot: snapshotFromLoad(row.loaded) } as const;
+        throw new Error("R386_G1_INVALID_TODAY_CONFIRMATION");
       });
     },
     async lookup(value: Readonly<{
