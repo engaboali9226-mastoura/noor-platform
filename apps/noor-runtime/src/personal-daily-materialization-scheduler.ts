@@ -53,6 +53,7 @@ function hasCurrentPersonalDay(
 }
 
 const failureThreshold = 3;
+const maxProjectionRetryIntervals = 8;
 const dayAlreadyCurrent = new Error("SCHEDULER_PERSONAL_DAY_ALREADY_CURRENT");
 
 interface OwnerResults {
@@ -83,6 +84,8 @@ export class PersonalDailyMaterializationScheduler {
   private watchdog: ReturnType<typeof setTimeout> | undefined;
   private lastSuccessfulAt: number | null = null;
   private consecutiveFailures = 0;
+  private projectionRetryIntervals = 0;
+  private projectionIntervalsToSkip = 0;
   private degraded = false;
   private stopped = false;
 
@@ -102,6 +105,8 @@ export class PersonalDailyMaterializationScheduler {
     }
 
     this.stopped = false;
+    this.projectionRetryIntervals = 0;
+    this.projectionIntervalsToSkip = 0;
 
     this.startupTimer = setTimeout(
       () => {
@@ -114,6 +119,10 @@ export class PersonalDailyMaterializationScheduler {
 
     this.timer = setInterval(
       () => {
+        if (this.projectionIntervalsToSkip > 0) {
+          this.projectionIntervalsToSkip -= 1;
+          return;
+        }
         void this.tick();
       },
       this.intervalMs,
@@ -164,6 +173,14 @@ export class PersonalDailyMaterializationScheduler {
 
     const finish = (result: TickResult | undefined) => {
       if (this.stopped || result === undefined) return;
+
+      // A failed projection blocks every owner. Once it responds, continue
+      // polling at the normal cadence even if an individual owner still fails.
+      this.projectionRetryIntervals = result === "projection-failed"
+        ? Math.min(maxProjectionRetryIntervals, Math.max(1, this.projectionRetryIntervals * 2))
+        : 0;
+      this.projectionIntervalsToSkip = Math.max(0, this.projectionRetryIntervals - 1);
+
       if (result === "success") {
         this.lastSuccessfulAt = Date.now();
         this.consecutiveFailures = 0;
