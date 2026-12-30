@@ -6,12 +6,14 @@ import {createPersistentSaveAdapter} from "./s3-persistent-adapter.mjs";
 import {canonicalJson} from "./shadow-transition.mjs";
 const readOnly=scope=>Object.freeze({snapshot:scope.snapshot,locations:scope.locations,prayerPolicies:scope.prayerPolicies,transaction:{async runInTransaction(){throw Error("R386_READ_SCOPE_WRITE");}}});
 
-export function createR386RuntimeSaveCandidate({database,keys,activeKeyId,clock,sqlCommit=null,syntheticOnly=false}){
+export function createR386RuntimeSaveCandidate({database,keys,activeKeyId,clock,sqlCommit=null,syntheticOnly=false,todayProof=false}){
  // The historic CI-only coordinator must opt into syntheticOnly explicitly.
  // A future live HTTP injection without a same-transaction, NOBYPASSRLS
  // PostgreSQL commit adapter fails during composition, not after a user write.
  if(syntheticOnly ? sqlCommit!==null : !sqlCommit||typeof sqlCommit.commit!=="function"||typeof sqlCommit.lookup!=="function"||typeof sqlCommit.load!=="function")
   throw Error("R386_G1_LIVE_COMMIT_FENCE_REQUIRED");
+ if(todayProof && (syntheticOnly || typeof sqlCommit.loadToday!=="function" || typeof sqlCommit.confirmToday!=="function"))
+  throw Error("R386_G1_TODAY_PROOF_ADAPTER_REQUIRED");
  const scopedDatabase=(trustedNoorSessionId,ownerId)=>{
   if(!syntheticOnly && (typeof trustedNoorSessionId!=="string"||!trustedNoorSessionId))
    throw Error("R386_G1_MISSING_TRUSTED_SESSION");
@@ -28,6 +30,10 @@ export function createR386RuntimeSaveCandidate({database,keys,activeKeyId,clock,
      trustedNoorSessionId,serverResolvedOwnerId:ownerId,
     });
    },
+   ...(todayProof?{
+    loadToday:()=>sqlCommit.loadToday({trustedNoorSessionId,serverResolvedOwnerId:ownerId}),
+    confirmToday:proof=>sqlCommit.confirmToday({trustedNoorSessionId,serverResolvedOwnerId:ownerId},proof),
+   }:{}),
    commit:args=>{
     if(args.owner!==ownerId)throw Error("R386_G1_OWNER_CONTEXT_CHANGED");
     return sqlCommit.commit({
@@ -83,10 +89,13 @@ export function createR386RuntimeSaveCandidate({database,keys,activeKeyId,clock,
     return {value,scope,next};
    };
    for(let attempt=0;attempt<3;attempt++){
-    const observed=await sessionDatabase.load(ownerId);
+    const loaded=todayProof?await sessionDatabase.loadToday():null;
+    const observed=loaded?.snapshot??await sessionDatabase.load(ownerId);
     const inspected=await inspect(observed.state);
     if(canonicalJson(inspected.next)===canonicalJson(observed.state)){
-     const confirmed=await sessionDatabase.load(ownerId);
+     const confirmation=loaded?await sessionDatabase.confirmToday(loaded.proof):null;
+     if(confirmation?.matched)return {status:200,value:inspected.value,scope:inspected.scope};
+     const confirmed=confirmation?.snapshot??await sessionDatabase.load(ownerId);
      if(confirmed.revision===observed.revision&&confirmed.existed===observed.existed&&canonicalJson(confirmed.state)===canonicalJson(observed.state))
       return {status:200,value:inspected.value,scope:inspected.scope};
      continue;

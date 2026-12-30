@@ -6,7 +6,10 @@ import {createRouteAccessHttpServer,PERSONAL_COMMAND_RECEIPT_HTTP_PATH} from "..
 import {createR386RuntimeSaveCandidate} from "../../../tools/data-foundation/r386/s3-runtime-coordinator.mjs";
 import {commandFingerprints} from "../../../tools/data-foundation/r386/receipt-bridge.mjs";
 
-test("N2 actual HTTP, trusted session and coordinator verify only an exact receipt",{timeout:15000},async()=>{
+for (const todayProof of [false, true]) {
+test(todayProof
+ ? "E2 opt-in keeps N2 HTTP receipts bound to the trusted session and exact command"
+ : "N2 actual HTTP, trusted session and coordinator verify only an exact receipt",{timeout:15000},async()=>{
  const keys=new Map([["old",Buffer.alloc(32,1)],["new",Buffer.alloc(32,2)]]);
  const requestId="client-12345678-1234-4234-8234-123456789abc";
  const command={type:"set-execution-completed",executionId:"execution-1",completed:true};
@@ -15,8 +18,10 @@ test("N2 actual HTTP, trusted session and coordinator verify only an exact recei
  const prayer={type:"record-prayer-r331",localDate:"2026-10-24",key:"dhuhr",mode:"group",timing:"late",lateGroupExcuse:"excused",expectedRecordedAt:null};
  const prayerReceipt={...commandFingerprints({owner:"user-1",requestId:prayerId,command:prayer,keys,activeKeyId:"old"}).active,revision:2};
  const seen:any[]=[];let loads=0,commits=0,legacy=0;
- const atomic=createR386RuntimeSaveCandidate({database:null,keys,activeKeyId:"new",clock:{now:()=>"2026-10-24T12:00:00Z"},sqlCommit:{
+ const atomic=createR386RuntimeSaveCandidate({database:null,todayProof,keys,activeKeyId:"new",clock:{now:()=>"2026-10-24T12:00:00Z"},sqlCommit:{
   async lookup(input:any){seen.push(input);return input.serverResolvedOwnerId!=="user-1"?null:input.requestId===requestId?receipt:input.requestId===prayerId?prayerReceipt:null;},
+  async loadToday(){loads++;throw Error("unexpected proof load");},
+  async confirmToday(){loads++;throw Error("unexpected proof confirmation");},
   async load(){loads++;throw Error("unexpected load");},async commit(){commits++;throw Error("unexpected commit");}
  }});
  const op=new PersonalControlOperation({isRuntimeRunning:()=>true,
@@ -63,4 +68,47 @@ test("N2 actual HTTP, trusted session and coordinator verify only an exact recei
   for(const [h,body] of [[{},JSON.stringify({...command,completed:false})],[{Cookie:"noor_session=session-2"},JSON.stringify(command)],[{"X-Noor-Request-Id":"client-22345678-1234-4234-8234-123456789abc"},JSON.stringify(command)]] as const){const r=await send(h,body);assert.equal(r.status,503);assert.equal(r.headers.get("X-Noor-Receipt-Check"),null);}
   assert.equal(seen.length,before+3);assert.equal(loads+commits+legacy,0,"receipt verification must never load or write foundation state");
  }finally{await server.close();}
+});
+}
+
+test("E2 Today retains the legacy retry bound and canonical fallback", async () => {
+ const ownerId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+ const trustedNoorSessionId = "g1-device";
+ const instant = "2026-12-19T12:00:00.000Z";
+ const state = {
+  historicalEvents: [], notificationHistory: [], fridayMosqueVisits: [],
+  locations: [], prayerPolicies: [], personalDays: [], islamicContexts: [],
+  definitions: [], dailyExecution: [], outbox: [],
+ };
+ for (const variant of ["legacy", "proof-match", "proof-fallback", "conflict"]) {
+  let legacyLoads = 0;
+  let proofLoads = 0;
+  let confirmations = 0;
+  const snapshot = { existed: true, revision: 7, state };
+  const proof = { existed: true, revision: 7, stateSha256: "a".repeat(64), version: "pg17-jsonb-text-utf8-sha256-v1" };
+  const accept = variant !== "conflict";
+  const context = { trustedNoorSessionId, serverResolvedOwnerId: ownerId };
+  const candidate = createR386RuntimeSaveCandidate({
+   database: null, todayProof: variant !== "legacy", keys: new Map([["e2", Buffer.alloc(32, 1)]]),
+   activeKeyId: "e2", clock: { now: () => instant },
+   sqlCommit: {
+    async load(input: typeof context) { assert.deepEqual(input, context); legacyLoads++; return snapshot; },
+    async loadToday(input: typeof context) { assert.deepEqual(input, context); proofLoads++; return { snapshot, proof }; },
+    async confirmToday(input: typeof context, claim: typeof proof) {
+     assert.deepEqual(input, context); assert.equal(claim, proof); confirmations++;
+     return variant === "proof-match"
+      ? { matched: true }
+      : { matched: false, snapshot: { ...snapshot, revision: accept ? 7 : 8, state: structuredClone(state) } };
+    },
+    async lookup() { throw Error("unexpected receipt lookup"); },
+    async commit() { throw Error("unexpected commit"); },
+   },
+  });
+  const result = await candidate.reconcile({ ownerId, trustedNoorSessionId, instant, evaluate: async () => "same projection" });
+  assert.equal(result.status, accept ? 200 : 503);
+  if (result.status === 200) assert.equal(result.value, "same projection");
+  assert.equal(legacyLoads, variant === "legacy" ? 2 : 0);
+  assert.equal(proofLoads, variant === "legacy" ? 0 : accept ? 1 : 3);
+  assert.equal(confirmations, proofLoads);
+ }
 });
